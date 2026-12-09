@@ -417,3 +417,43 @@ fn read_with_huge_length_is_a_read_past_eof() {
         }
     }
 }
+
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn read_overflowing_a_usize_max_tree_is_a_read_past_eof() {
+    // Review follow-up on GitHub issue #7: saturating `edge_offset + n` made
+    // an overflowing request on a tree of exactly `usize::MAX` bytes look
+    // like an exact read of the rest of the tree (the loop ran out of edges
+    // with nothing left over) and return `Some`.
+    use alloc::vec;
+
+    use crate::Cord;
+    let mut cord = Cord::from(vec![b'x'; 1 << 20]);
+    while cord.len() <= usize::MAX / 2 {
+        let copy = cord.clone();
+        cord.append(copy);
+    }
+    let tail = cord.slice(..usize::MAX - cord.len());
+    cord.append(tail);
+    assert_eq!(cord.len(), usize::MAX);
+    let root = cord.tree_ref().expect("a tree").as_ptr();
+    unsafe {
+        assert!(root.is_btree());
+        let tree = as_btree(root);
+        let mut nav = CordRepBtreeNavigator::new();
+        let first = nav.init_first(tree);
+        assert!(first.length() > 1);
+        // `1 + usize::MAX` overflows: more than the `usize::MAX - 1` bytes left.
+        assert!(nav.read(1, usize::MAX).tree.is_none());
+        // Like any read past EOF, the navigator is left on the last edge.
+        let mut last = CordRepBtreeNavigator::new();
+        assert_eq!(nav.current(), last.init_last(tree));
+        // The largest valid read still succeeds.
+        let mut nav = CordRepBtreeNavigator::new();
+        nav.init_first(tree);
+        let result = nav.read(1, usize::MAX - 1);
+        let read = result.tree.expect("an exact read of the rest of the tree");
+        assert_eq!(read.as_ptr().length(), usize::MAX - 1);
+        unref(read.as_ptr());
+    }
+}
