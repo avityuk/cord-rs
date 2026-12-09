@@ -13,8 +13,10 @@ cargo +nightly miri test --all-features --test cord_buffer "$@"
 # The model test's bolero harness first replays any saved crash inputs under
 # tests/__fuzz__/, and looking for that directory is file-system access Miri's
 # isolation forbids, so this one leg runs with isolation disabled, strict
-# provenance kept. It runs 2 random inputs under Miri (see ITERATIONS in
-# tests/model.rs); BOLERO_RANDOM_ITERATIONS overrides.
+# provenance kept. Under Miri the main model test only replays those saved
+# inputs; the random run is `miri_short_sequences`, 8 cases of shorter
+# sequences (see MIRI_ITERATIONS in tests/model.rs; BOLERO_RANDOM_ITERATIONS
+# overrides).
 MIRIFLAGS="$MIRIFLAGS -Zmiri-disable-isolation" cargo +nightly miri test --all-features --test model "$@"
 cargo +nightly miri test --all-features --test features "$@"
 cargo +nightly miri test --all-features --test panics "$@"

@@ -33,9 +33,18 @@ const SLOTS: u8 = 4;
 const MAX_STEPS: usize = 120;
 
 /// Random inputs per `cargo test` run when `BOLERO_RANDOM_ITERATIONS` is unset.
-/// Miri interprets every step, so it runs only a couple of cases (about as
-/// many steps as 8 cases of the shorter sequences it once used).
-const ITERATIONS: usize = if cfg!(miri) { 2 } else { 200 };
+/// Under Miri, which interprets every step, this test only replays saved crash
+/// inputs, and `miri_short_sequences` does the random run instead.
+const ITERATIONS: usize = if cfg!(miri) { 0 } else { 200 };
+
+/// Upper bound (exclusive) on the operations in `miri_short_sequences`'s
+/// inputs. Full-length sequences build cords large enough that 2 cases take
+/// Miri over 20 minutes; 8 cases of these take about 5.
+const MIRI_MAX_STEPS: usize = 24;
+
+/// Random inputs for `miri_short_sequences` (`BOLERO_RANDOM_ITERATIONS`
+/// overrides).
+const MIRI_ITERATIONS: usize = 8;
 
 /// Cap on any one cord's length. A short sequence that keeps appending a cord
 /// to itself doubles it every step, which would soon run the oracles (and the
@@ -197,6 +206,17 @@ impl Op {
     }
 }
 
+/// `Input` with shorter sequences, for the random run under Miri. A separate
+/// type (and test) rather than a Miri-specific `MAX_STEPS`, so that `Input`
+/// decodes saved bytes the same way everywhere.
+#[derive(Debug, Clone, TypeGenerator)]
+struct ShortInput {
+    #[generator(produce::<Vec<Op>>().with().len(1usize..MIRI_MAX_STEPS))]
+    ops: Vec<Op>,
+    #[generator(produce::<Vec<(u32, u32)>>().with().len(1usize..MIRI_MAX_STEPS))]
+    checks: Vec<(u32, u32)>,
+}
+
 /// One test case: the operations to apply, and the positions for the deep
 /// check that follows step `i` (for each `i < checks.len()`).
 #[derive(Debug, Clone, TypeGenerator)]
@@ -327,7 +347,18 @@ fn cord_matches_vec_oracle() {
         .with_iterations(ITERATIONS)
         .with_max_len(MAX_INPUT_LEN)
         .with_shrink_time(SHRINK_TIME)
-        .for_each(run);
+        .for_each(|input: &Input| run(&input.ops, &input.checks));
+}
+
+#[test]
+#[cfg_attr(not(miri), ignore = "Miri's random run; natively, `cord_matches_vec_oracle` covers it")]
+fn miri_short_sequences() {
+    check!()
+        .with_type::<ShortInput>()
+        .with_iterations(MIRI_ITERATIONS)
+        .with_max_len(MAX_INPUT_LEN)
+        .with_shrink_time(SHRINK_TIME)
+        .for_each(|input: &ShortInput| run(&input.ops, &input.checks));
 }
 
 fn prepended(data: Vec<u8>, rest: &[u8]) -> Vec<u8> {
@@ -343,11 +374,11 @@ fn prepended(data: Vec<u8>, rest: &[u8]) -> Vec<u8> {
     clippy::assigning_clones,
     reason = "`t` and `s` index the same `Vec` and may be equal, so `clone_from` cannot borrow both"
 )]
-fn run(input: &Input) {
+fn run(ops: &[Op], checks: &[(u32, u32)]) {
     let slot = |slot: Slot| usize::from(slot.0);
     let mut cords: Vec<Cord> = (0..SLOTS).map(|_| Cord::new()).collect();
     let mut oracles: Vec<Vec<u8>> = vec![Vec::new(); usize::from(SLOTS)];
-    for (step, op) in input.ops.iter().enumerate() {
+    for (step, op) in ops.iter().enumerate() {
         if let Some((t, added)) = op.growth(&oracles)
             && oracles[t].len() + added > MAX_CORD_LEN
         {
@@ -519,7 +550,7 @@ fn run(input: &Input) {
             }
         };
         check(&cords[t], &oracles[t], step);
-        if let Some(&(a, b)) = input.checks.get(step) {
+        if let Some(&(a, b)) = checks.get(step) {
             deep_check(&cords[t], &oracles[t], step, a, b);
         }
     }
@@ -541,5 +572,5 @@ fn self_append_growth_is_capped() {
     let mut ops = vec![Op::AppendSlice { t: Slot(0), data }];
     ops.extend((1..MAX_STEPS).map(|_| Op::AppendCord { t: Slot(0), s: Slot(0) }));
     // No deep checks: the per-step checks are enough here, and keep it quick.
-    run(&Input { ops, checks: Vec::new() });
+    run(&ops, &[]);
 }
