@@ -1797,9 +1797,11 @@ impl Cord {
     ///
     /// This is not a cached field: every mode walks every node in the tree
     /// (O(nodes)), and [`TotalMorePrecise`](MemoryAccounting::TotalMorePrecise)
-    /// additionally deduplicates references to shared nodes, costing
-    /// O(log shared) for each of the `shared` nodes referenced more than
-    /// once; a cord that shares nothing costs the same as in `Total` mode.
+    /// additionally deduplicates references to shared nodes (nodes
+    /// referenced more than once): each visit to one costs a set lookup,
+    /// O(log shared) for `shared` distinct such nodes, and the set holds each
+    /// of them once. A cord that shares nothing costs the same as in `Total`
+    /// mode.
     #[must_use]
     pub fn estimated_memory_usage(&self, accounting: MemoryAccounting) -> usize {
         let mut result = core::mem::size_of::<Cord>();

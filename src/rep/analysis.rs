@@ -72,9 +72,13 @@ impl Analysis {
     /// can only add references from outside this tree. A refcount of one
     /// therefore means a single parent here, so the node is reached exactly
     /// as often as that parent, which is at most once (by induction from the
-    /// root, reached once). Such nodes skip the set: a cord sharing nothing
-    /// costs no more than in `Total` mode, and only `s` shared nodes cost a
-    /// `BTreeSet` operation each, `O(n + s log s)` time overall.
+    /// root, reached once). Such nodes skip the set, so a cord sharing
+    /// nothing costs no more than in `Total` mode. The set holds each of the
+    /// `s` distinct shared nodes once, but every visit to a shared node
+    /// still costs a lookup (e.g. many distinct substrings over one pool of
+    /// shared flats each look up their flat). With `n` distinct nodes and
+    /// `r` visits to shared nodes, that is `O(n + r log(s + 1))` time and
+    /// `O(s)` set space.
     #[expect(clippy::cast_precision_loss, reason = "fair share accounting is an approximation by design")]
     fn add(&mut self, size: usize, node: Node<'_>) -> bool {
         #[cfg(test)]
