@@ -329,22 +329,45 @@ mod bytes_feature {
     /// without gigabytes of memory).
     #[cfg(target_pointer_width = "32")]
     #[test]
-    fn cord_writer_remaining_mut_saturates_near_usize_max() {
-        let mut cord = Cord::from(vec![b'x'; 1 << 20]);
-        while cord.len() <= usize::MAX / 2 {
-            let copy = cord.clone();
-            cord.append(copy);
+    fn cord_writer_stays_within_remaining_mut_near_usize_max() {
+        /// A cord of length `usize::MAX - 5`, sharing one 1 MiB buffer.
+        fn nearly_full() -> Cord {
+            let mut cord = Cord::from(vec![b'x'; 1 << 20]);
+            while cord.len() <= usize::MAX / 2 {
+                let copy = cord.clone();
+                cord.append(copy);
+            }
+            let tail = cord.slice(..usize::MAX - 5 - cord.len());
+            cord.append(tail);
+            cord
         }
-        let tail = cord.slice(..usize::MAX - 5 - cord.len());
-        cord.append(tail);
+
+        // `chunk_mut` is capped at `remaining_mut()`, and writing exactly
+        // the remaining bytes flushes normally.
+        let mut cord = nearly_full();
         let mut writer = CordWriter::new(&mut cord);
         assert_eq!(writer.remaining_mut(), 5);
-        writer.chunk_mut()[..100].copy_from_slice(&[b'y'; 100]);
-        // SAFETY: the first 100 bytes of the chunk were just initialized.
-        unsafe { writer.advance_mut(100) };
+        assert_eq!(writer.chunk_mut().len(), 5);
+        writer.chunk_mut()[..2].copy_from_slice(b"12");
+        // SAFETY: the chunk's first 2 bytes were just initialized.
+        unsafe { writer.advance_mut(2) };
+        assert_eq!(writer.remaining_mut(), 3);
+        assert_eq!(writer.chunk_mut().len(), 3);
+        writer.put_slice(b"345");
         assert_eq!(writer.remaining_mut(), 0);
-        // Flushing would (rightly) panic on the length overflow.
-        core::mem::forget(writer);
+        assert_eq!(writer.chunk_mut().len(), 0, "an empty chunk at zero remaining");
+        drop(writer);
+        assert_eq!(cord.len(), usize::MAX);
+        assert_eq!(cord.slice(usize::MAX - 5..).to_vec(), b"12345");
+
+        // `put_slice` past the limit panics before buffering anything (it
+        // used to accept the bytes and leave the overflow to a later flush).
+        let mut cord = nearly_full();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            CordWriter::new(&mut cord).put_slice(b"123456");
+        }));
+        assert!(result.is_err());
+        assert_eq!(cord.len(), usize::MAX - 5);
     }
 
     #[test]
