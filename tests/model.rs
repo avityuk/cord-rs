@@ -27,13 +27,23 @@ use cord_rs::{__internal as internal, Cord, CordBuffer};
 const SLOTS: u8 = 4;
 
 /// Upper bound (exclusive) on the operations in one input, and on the deep
-/// checks interleaved with them. Miri interprets every step, so it gets far
-/// shorter sequences.
-const MAX_STEPS: usize = if cfg!(miri) { 24 } else { 120 };
+/// checks interleaved with them. This shapes how bolero decodes input bytes,
+/// so it must not vary by configuration (Miri included): a saved crash input
+/// has to decode to the same case everywhere it is replayed.
+const MAX_STEPS: usize = 120;
 
 /// Random inputs per `cargo test` run when `BOLERO_RANDOM_ITERATIONS` is unset.
-/// Miri interprets every case; 200 of them would be an hour, not a check.
-const ITERATIONS: usize = if cfg!(miri) { 8 } else { 200 };
+/// Miri interprets every step, so it runs only a couple of cases (about as
+/// many steps as 8 cases of the shorter sequences it once used).
+const ITERATIONS: usize = if cfg!(miri) { 2 } else { 200 };
+
+/// Cap on any one cord's length. A short sequence that keeps appending a cord
+/// to itself doubles it every step, which would soon run the oracles (and the
+/// deep checks' copies) out of memory, and the fuzzer would report that as a
+/// crash. A growth operation whose result would exceed the cap is skipped. In
+/// random runs no cord gets near it (the longest in 2000 cases was about
+/// 1 MiB); it only stops the fuzzer's runaway doubling.
+const MAX_CORD_LEN: usize = 4 << 20;
 
 /// Cap on the bytes one input may draw from the generator. bolero's default
 /// (4 KiB) can run out partway through a long sequence, after which every
@@ -151,6 +161,40 @@ enum Op {
     MakeContiguous { t: Slot },
     CursorRead { t: Slot, s: Slot, a: u32, b: u32 },
     ExtendBytes { t: Slot, data: ShortData },
+}
+
+impl Op {
+    /// The slot a growth operation writes to and the most bytes it can add to
+    /// it, given the current oracles; `None` for operations that do not grow
+    /// their target (they replace it, or shrink or only read it).
+    fn growth(&self, oracles: &[Vec<u8>]) -> Option<(usize, usize)> {
+        let slot = |slot: Slot| usize::from(slot.0);
+        let data_len = |data: Data| usize::from(data.len);
+        match *self {
+            Op::AppendSlice { t, data }
+            | Op::AppendOwned { t, data }
+            | Op::AppendOwner { t, data }
+            | Op::AppendBuffer { t, data, .. }
+            | Op::PrependSlice { t, data }
+            | Op::PrependOwned { t, data }
+            | Op::PrependOwner { t, data }
+            | Op::ExtendBytes { t, data: ShortData(data) } => Some((slot(t), data_len(data))),
+            Op::AppendCord { t, s }
+            | Op::AppendOwnedClone { t, s }
+            | Op::PrependCord { t, s }
+            | Op::PrependOwnedClone { t, s } => Some((slot(t), oracles[slot(s)].len())),
+            Op::Advance { .. }
+            | Op::Truncate { .. }
+            | Op::Slice { .. }
+            | Op::SplitOff { .. }
+            | Op::SplitTo { .. }
+            | Op::Clone { .. }
+            | Op::FromOwner { .. }
+            | Op::Clear { .. }
+            | Op::MakeContiguous { .. }
+            | Op::CursorRead { .. } => None,
+        }
+    }
 }
 
 /// One test case: the operations to apply, and the positions for the deep
@@ -304,6 +348,11 @@ fn run(input: &Input) {
     let mut cords: Vec<Cord> = (0..SLOTS).map(|_| Cord::new()).collect();
     let mut oracles: Vec<Vec<u8>> = vec![Vec::new(); usize::from(SLOTS)];
     for (step, op) in input.ops.iter().enumerate() {
+        if let Some((t, added)) = op.growth(&oracles)
+            && oracles[t].len() + added > MAX_CORD_LEN
+        {
+            continue;
+        }
         let t = match *op {
             Op::AppendSlice { t, data } => {
                 let (t, data) = (slot(t), data.bytes());
@@ -481,4 +530,16 @@ fn run(input: &Input) {
             assert_eq!(cords[i] == cords[j], oracles[i] == oracles[j]);
         }
     }
+}
+
+/// A cord appended to itself doubles every step; the cap must stop it well
+/// before memory runs out, since the fuzzer finds such sequences quickly.
+#[test]
+#[cfg_attr(miri, ignore = "checks the harness's cap, not the cord; copying megabytes is too slow under Miri")]
+fn self_append_growth_is_capped() {
+    let data = Data { len: 20_000, seed: 1, narrow: false };
+    let mut ops = vec![Op::AppendSlice { t: Slot(0), data }];
+    ops.extend((1..MAX_STEPS).map(|_| Op::AppendCord { t: Slot(0), s: Slot(0) }));
+    // No deep checks: the per-step checks are enough here, and keep it quick.
+    run(&Input { ops, checks: Vec::new() });
 }
