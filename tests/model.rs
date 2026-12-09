@@ -293,7 +293,9 @@ fn prepended(data: Vec<u8>, rest: &[u8]) -> Vec<u8> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one match arm per operation")]
-#[expect(
+// `allow`, not `expect`: clippy 1.100 no longer reports these assignments, but
+// earlier versions do.
+#[allow(
     clippy::assigning_clones,
     reason = "`t` and `s` index the same `Vec` and may be equal, so `clone_from` cannot borrow both"
 )]

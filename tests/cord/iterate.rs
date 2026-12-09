@@ -107,7 +107,7 @@ fn verify_chunk_iterator(cord: &Cord, expected_chunks: usize) {
         let other = post_iter.next().unwrap();
         assert_eq!(chunk, other);
         assert_eq!(chunk.as_ptr(), other.as_ptr());
-        assert!(!chunk.is_empty());
+        assert_ne!(chunk, []);
         assert!(pos + chunk.len() <= content.len());
         assert_eq!(&content[pos..pos + chunk.len()], chunk);
         pos += chunk.len();
@@ -472,7 +472,7 @@ fn cursor_reads_peeks_skips_and_exhausts() {
         cursor.read_exact(&mut buf).unwrap();
         assert_eq!(&buf[..], &data[..1000]);
         let first_chunk = cursor.fill_buf().unwrap().to_vec();
-        assert!(!first_chunk.is_empty());
+        assert_ne!(first_chunk, []);
         cursor.consume(first_chunk.len());
         let mut rest = Vec::new();
         cursor.read_to_end(&mut rest).unwrap();

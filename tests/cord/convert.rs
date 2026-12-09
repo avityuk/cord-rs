@@ -259,7 +259,7 @@ fn clear_then_convert() {
     let mut cord = Cord::from(v);
     cord.clear();
     let out: Vec<u8> = cord.into();
-    assert!(out.is_empty());
+    assert_eq!(out, []);
 }
 
 #[test]
