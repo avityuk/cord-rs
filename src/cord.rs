@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use crate::buffer::{ConsumedBuffer, CordBuffer};
 use crate::inline_data::{InlineData, Repr};
 use crate::iter::{Bytes, Chunks, Cursor, ForwardChunks};
-use crate::rep::btree::{BtreePtr, CordRepBtree, as_btree};
+use crate::rep::btree::{BtreePtr, CordRepBtree, DeferredRelease, as_btree};
 use crate::rep::external::{CordRepExternal, GlobalBytes, StableBytes};
 use crate::rep::flat::{self, MAX_FLAT_LENGTH};
 use crate::rep::{
@@ -1144,15 +1144,18 @@ impl Cord {
             return;
         }
         if tree.is_btree() {
-            // SAFETY: `sub_tree` returns a fresh reference covering the
-            // requested suffix; `unref` releases `self`'s original one.
-            let owned = unsafe {
-                let raw = tree.as_ptr();
-                let sub = CordRepBtree::sub_tree(as_btree(raw), n, tree.len() - n);
-                unref(raw);
-                OwnedRep::from_raw(sub)
-            };
-            self.data.set_tree(owned);
+            let raw = tree.as_ptr();
+            // SAFETY: `sub_tree` borrows the live tree and returns a fresh
+            // reference covering the requested suffix.
+            let sub = unsafe { OwnedRep::from_raw(CordRepBtree::sub_tree(as_btree(raw), n, tree.len() - n)) };
+            // Install the suffix before releasing the old tree: dropping the
+            // discarded prefix may run a `from_owner` destructor, which may
+            // panic, and `self` must not point at the old tree by then.
+            // `set_tree` overwrites `self`'s reference on `raw` without
+            // releasing it, so that reference is released here instead.
+            self.data.set_tree(sub);
+            // SAFETY: releases the reference `self` held on the old tree.
+            unsafe { unref(raw) };
             return;
         }
         let tree_len = tree.len();
@@ -1205,11 +1208,27 @@ impl Cord {
             return;
         }
         if tree.is_btree() {
-            // SAFETY: `remove_suffix` adopts `tree`'s reference and returns
-            // the shortened tree, so no separate `unref` is needed.
-            let owned =
-                unsafe { OwnedRep::from_raw(CordRepBtree::remove_suffix(as_btree(tree.as_ptr()), n)) };
-            self.data.set_tree(owned);
+            // `remove_suffix` defers releasing the discarded suffix (which
+            // may run a panicking `from_owner` destructor) to `released`,
+            // dropped only once `self` holds the shortened tree again: on
+            // such a panic `self` keeps the truncated contents, and nothing
+            // leaks. (`take_tree` always returns the tree here: `tree_ref`
+            // found one.)
+            if let Some(cur) = self.data.take_tree() {
+                let mut released = DeferredRelease::new();
+                // SAFETY: `remove_suffix` adopts `cur`'s reference and returns
+                // the shortened tree, so no separate `unref` is needed; that
+                // tree is stored before `released` drops.
+                let owned = unsafe {
+                    OwnedRep::from_raw(CordRepBtree::remove_suffix(
+                        as_btree(cur.into_raw()),
+                        n,
+                        &mut released,
+                    ))
+                };
+                self.data.set_tree(owned);
+                drop(released);
+            }
             return;
         }
         let tree_len = tree.len();

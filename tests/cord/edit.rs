@@ -731,6 +731,111 @@ fn mutating_one_clone_leaves_the_others_unchanged() {
     common::check(&sub, &expected[9990..10_050]);
 }
 
+/// A `from_owner` payload whose destructor panics.
+struct PanicOnDrop(Vec<u8>);
+
+impl AsRef<[u8]> for PanicOnDrop {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        panic!("test-triggered owner drop panic");
+    }
+}
+
+#[test]
+fn advance_is_sound_when_a_dropped_owner_panics() {
+    // Regression test for GitHub issue #2: `advance` released the discarded
+    // prefix while the cord still pointed at the old tree, so a panicking
+    // owner destructor left the cord dangling and `Drop` freed it again.
+    let mut cord = Cord::from_owner(PanicOnDrop(vec![1; 32]));
+    cord.append(vec![2u8; 1024]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.advance(32)));
+    assert!(result.is_err(), "the owner's panic propagates");
+    common::check(&cord, &[2u8; 1024]);
+    cord.append(b"tail");
+    let mut expected = vec![2u8; 1024];
+    expected.extend_from_slice(b"tail");
+    common::check(&cord, &expected);
+}
+
+#[test]
+fn truncate_is_sound_when_a_dropped_owner_panics() {
+    // Regression test for GitHub issue #2: `truncate` let `remove_suffix`
+    // consume the tree while the cord still pointed at it.
+    let mut cord = Cord::from(vec![2u8; 1024]);
+    // Large enough to be appended as its own edge, not copied.
+    cord.append(Cord::from_owner(PanicOnDrop(vec![1; 512])));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.truncate(1024)));
+    assert!(result.is_err(), "the owner's panic propagates");
+    // The truncation took effect before the discarded owner was dropped.
+    internal::validate(&cord).unwrap();
+    assert_eq!(cord.to_vec(), vec![2u8; 1024]);
+    cord.append(b"tail");
+    assert!(cord.to_vec().ends_with(b"tail"));
+}
+
+#[test]
+fn truncate_keeps_the_prefix_when_a_discarded_owner_panics() {
+    // Review finding on the issue #2 fix: `truncate` takes the tree out of
+    // the cord and trims it in place, releasing the discarded suffix as it
+    // goes. A panicking owner in that suffix left the retained prefix (and
+    // the node being trimmed, and its ancestors) owned by nobody: Miri's leak
+    // checker caught it. Like `Vec::truncate`, the cord must now keep the
+    // truncated contents, and everything discarded is still released.
+    // A cord of `edges` 512-byte edges, one of which (past `keep` edges) has
+    // a panicking owner, and the cord's bytes.
+    fn fixture(edges: usize, keep: usize) -> (Cord, Vec<u8>) {
+        let mut cord = Cord::new();
+        let mut bytes = Vec::new();
+        for i in 0..edges {
+            let chunk = vec![i as u8; 512];
+            bytes.extend_from_slice(&chunk);
+            if i == usize::midpoint(keep, edges) {
+                cord.append(Cord::from_owner(PanicOnDrop(chunk)));
+            } else {
+                // Not adopted, so it is copied into flats owned by the cord.
+                cord.append(&chunk[..]);
+            }
+        }
+        (cord, bytes)
+    }
+
+    for (edges, keep) in [(3usize, 1usize), (40, 13), (300, 101), (300, 150)] {
+        // Cut on an edge boundary, then inside the last kept edge (a partial
+        // edge), each time from a fresh cord still holding the owner.
+        for len in [keep * 512, keep * 512 - 100] {
+            let (mut cord, bytes) = fixture(edges, keep);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.truncate(len)));
+            assert!(result.is_err(), "the owner's panic propagates (edges {edges}, len {len})");
+            internal::validate(&cord).unwrap();
+            assert_eq!(cord.to_vec(), bytes[..len], "edges {edges}, len {len}");
+        }
+    }
+}
+
+#[test]
+fn dropping_a_tree_with_a_panicking_owner_releases_everything_else() {
+    // A panicking owner destructor propagates out of `drop`, but the rest of
+    // the tree (siblings, parents, other owners) is still released, as `Vec`
+    // does for a panicking element: Miri's leak checker verifies this.
+    for depth_edges in [3usize, 40, 300] {
+        let mut cord = Cord::new();
+        for i in 0..depth_edges {
+            if i == depth_edges / 2 {
+                cord.append(Cord::from_owner(PanicOnDrop(vec![1; 512])));
+            } else {
+                cord.append(vec![i as u8; 512]);
+            }
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(cord)));
+        assert!(result.is_err(), "the owner's panic propagates");
+    }
+}
+
 #[test]
 fn take_append_buffer_keeps_a_shared_left_subtree_alive() {
     // Regression test for GitHub issue #1: once the append buffer was
