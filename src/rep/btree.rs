@@ -2360,10 +2360,21 @@ impl CordRepBtree {
 
             // Remove unnecessary top nodes with size = 1, possibly all the way
             // down to the leaf, in which case the remaining last edge is returned.
+            // Only the right spine was checked for sharing above: after the
+            // first iteration `tree` is the root's remaining *left* edge, which
+            // may be shared with other cords. A shared node can't be deleted;
+            // instead take our own reference on its sole edge and release ours
+            // on the node (the edge reference first, so the node's last owner
+            // can't free the edge in between).
             while tree.size() == 1 {
                 let height = tree.height();
                 rep = tree.edge_at::<BACK>();
-                Self::delete(tree);
+                if tree.as_rep().ref_is_one() {
+                    Self::delete(tree);
+                } else {
+                    ref_rep(rep);
+                    unref(tree.as_rep());
+                }
                 if height == 0 {
                     result.tree = NonNull::new(rep);
                     return result;

@@ -1568,6 +1568,32 @@ fn extract_append_buffer_not_flat() {
 }
 
 #[test]
+fn extract_append_buffer_collapses_through_shared_left_edge() {
+    // GitHub issue #1: after removing the right-most flat and its emptied
+    // leaf, the root collapses to its left edge; when that edge is a shared
+    // size-1 node, it must be released, not deleted.
+    unsafe {
+        let f = make_flat(b"Abc");
+        let flats = create_flats_from_string(b"defghi", 3);
+        let leaf1 = CordRepBtree::create(flats[0]);
+        let leaf2 = CordRepBtree::create(f);
+        let node = CordRepBtree::new_pair(leaf1, leaf2);
+        unref(flats[1]);
+        ref_rep(leaf1.as_rep());
+        assert!(eq_extract_result(extract_last(node, 1), flats[0], f));
+        // The extraction holds its own reference on `flats[0]`, the second
+        // owner still holds `leaf1` (and through it, `flats[0]`).
+        assert!(leaf1.as_rep().ref_is_one());
+        assert!(!flats[0].ref_is_one());
+        assert_eq!(edges_of(leaf1), vec![flats[0]]);
+        unref(flats[0]);
+        unref(f);
+        assert!(flats[0].ref_is_one());
+        unref(leaf1.as_rep());
+    }
+}
+
+#[test]
 fn extract_append_buffer_shared() {
     unsafe {
         let flats = create_flats_from_string(b"abcdef", 3);
