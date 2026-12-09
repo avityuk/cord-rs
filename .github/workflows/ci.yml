@@ -23,7 +23,7 @@ jobs:
       - run: cargo test --all-features
       - run: cargo test
       - run: cargo test --no-default-features
-      - run: cargo test --all-features --release --test model
+      - run: cargo test --all-features --release --test model --test cursor_model --test buffer_model
         env:
           BOLERO_RANDOM_ITERATIONS: 2000
 
@@ -179,9 +179,16 @@ jobs:
           MIRIFLAGS: -Zmiri-strict-provenance
 
   fuzz:
-    name: fuzz (model, 5 min)
+    name: fuzz (${{ matrix.target }}, 5 min)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - cord_matches_vec_oracle
+          - cursor_matches_slice_oracle
+          - buffer_matches_vec_oracle
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -190,23 +197,23 @@ jobs:
       # binutils-dev/libunwind-dev (the honggfuzz and AFL engines); the
       # default libFuzzer engine is all this job uses.
       - run: cargo install cargo-bolero --locked --no-default-features
-      # Carry the corpus over from earlier runs (it is git-ignored), so each
-      # run starts where the last one stopped instead of from scratch.
+      # Carry each target's corpus over from earlier runs (it is git-ignored),
+      # so each run starts where the last one stopped instead of from scratch.
       - uses: actions/cache@v4
         with:
-          path: .fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
-      - run: ./scripts/fuzz.sh
+          path: .fuzz/${{ matrix.target }}/corpus
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - run: ./scripts/fuzz.sh ${{ matrix.target }}
         env:
           FUZZ_TIME: 5min
       # A failing input, to reproduce locally: drop it into
-      # tests/__fuzz__/cord_matches_vec_oracle/crashes/ and `cargo test` it.
+      # tests/__fuzz__/<target>/crashes/ and `cargo test` it.
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: fuzz-crashes
-          path: tests/__fuzz__/cord_matches_vec_oracle/crashes
+          name: fuzz-crashes-${{ matrix.target }}
+          path: tests/__fuzz__/${{ matrix.target }}/crashes
 
   sanitizers:
     name: sanitizers

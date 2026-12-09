@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the unit, API, model and feature tests under Miri with strict
 # provenance, plus a release-mode rerun of the unit tests (see below).
-# Required before pushing (CI enforces it); takes about 35-45 min. Needs a
+# Required before pushing (CI enforces it); takes about 40-50 min. Needs a
 # nightly toolchain (development only -- using the crate needs stable):
 #   rustup toolchain install nightly --component miri
 set -euo pipefail
@@ -16,8 +16,15 @@ cargo +nightly miri test --all-features --test cord_buffer "$@"
 # provenance kept. Under Miri the main model test only replays those saved
 # inputs and skips random ones; the random run is `miri_short_sequences`, 8
 # cases of shorter sequences (see MIRI_ITERATIONS in tests/model.rs).
-# BOLERO_RANDOM_ITERATIONS changes only that short run's count.
+# BOLERO_RANDOM_ITERATIONS changes only that short run's count (and the
+# cursor and buffer harnesses' below).
 MIRIFLAGS="$MIRIFLAGS -Zmiri-disable-isolation" cargo +nightly miri test --all-features --test model "$@"
+# The cursor and buffer harnesses (same isolation caveat) run a few short
+# random cases each under Miri, after any saved crash inputs: 4 and 16 (see
+# ITERATIONS in each), a few minutes in all. BOLERO_RANDOM_ITERATIONS
+# overrides both counts.
+MIRIFLAGS="$MIRIFLAGS -Zmiri-disable-isolation" cargo +nightly miri test --all-features --test cursor_model "$@"
+MIRIFLAGS="$MIRIFLAGS -Zmiri-disable-isolation" cargo +nightly miri test --all-features --test buffer_model "$@"
 cargo +nightly miri test --all-features --test features "$@"
 cargo +nightly miri test --all-features --test panics "$@"
 
