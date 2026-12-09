@@ -472,7 +472,7 @@ fn cursor_reads_peeks_skips_and_exhausts() {
         cursor.read_exact(&mut buf).unwrap();
         assert_eq!(&buf[..], &data[..1000]);
         let first_chunk = cursor.fill_buf().unwrap().to_vec();
-        assert_ne!(first_chunk, []);
+        assert_ne!(first_chunk, [] as [u8; 0]);
         cursor.consume(first_chunk.len());
         let mut rest = Vec::new();
         cursor.read_to_end(&mut rest).unwrap();
