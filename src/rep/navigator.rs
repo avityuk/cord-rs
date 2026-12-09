@@ -68,8 +68,8 @@ unsafe fn substring(rep: *mut CordRep, offset: usize, n: usize) -> *mut CordRep 
 /// # Safety
 ///
 /// Same contract as [`substring`], with `n = rep.length() - offset`: `rep`
-/// must be non-null, a live data edge, and `offset <= rep.length()` (so the
-/// subtraction does not wrap).
+/// must be non-null, a live data edge, and `offset < rep.length()` (what
+/// `substring` asserts; it also keeps the subtraction from wrapping).
 #[inline]
 unsafe fn substring_from(rep: *mut CordRep, offset: usize) -> *mut CordRep {
     unsafe { substring(rep, offset, rep.length() - offset) }

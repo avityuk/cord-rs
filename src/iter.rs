@@ -460,7 +460,8 @@ impl<'a> DoubleEndedIterator for Chunks<'a> {
         let back = self.back.get_or_insert_with(|| {
             let mut reader = CordRepBtreeReader::new();
             let current_chunk = if self.front.btree_reader.is_some() {
-                reader.init_last_from(&self.front.btree_reader)
+                // SAFETY: `front.btree_reader` was just checked non-empty.
+                unsafe { reader.init_last_from(&self.front.btree_reader) }
             } else {
                 self.front.current_chunk
             };
@@ -474,7 +475,11 @@ impl<'a> DoubleEndedIterator for Chunks<'a> {
             self.front.current_chunk = &[];
             back.current_chunk = &[];
         } else if split == 0 {
-            back.current_chunk = back.btree_reader.previous();
+            // SAFETY: bytes remain before the back chunk just consumed, so the
+            // back reader (initialized: with an empty front reader the single
+            // chunk holds every byte, leaving none here) is past its first
+            // edge.
+            back.current_chunk = unsafe { back.btree_reader.previous() };
         } else {
             back.current_chunk = &back.current_chunk[..split];
         }

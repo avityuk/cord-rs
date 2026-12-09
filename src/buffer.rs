@@ -579,7 +579,9 @@ impl CordBuffer {
         // bytes being initialized is this fn's own `# Safety` contract.
         match self.rep.view_mut() {
             BufReprMut::Short(s) => s.set_len(len),
-            BufReprMut::Flat(mut f) => f.set_len(len),
+            // SAFETY: as above, `len` is within the flat's capacity and its
+            // first `len` bytes are initialized.
+            BufReprMut::Flat(mut f) => unsafe { f.set_len(len) },
         }
     }
 
@@ -618,7 +620,9 @@ impl CordBuffer {
                     spare.len()
                 );
                 spare[..src.len()].write_copy_of_slice(src);
-                unique.set_len(len + src.len());
+                // SAFETY: the bytes up to `len + src.len()` were just
+                // initialized, within the capacity (checked above).
+                unsafe { unique.set_len(len + src.len()) };
             }
         }
     }

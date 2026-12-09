@@ -91,11 +91,17 @@ impl<'a> CordRepBtreeReader<'a> {
     /// Initializes this reader at the last data edge of the same tree as
     /// `other`. Used to create the lazy back half of a double-ended chunk
     /// iterator without storing a second navigation stack until needed.
+    ///
+    /// # Safety
+    ///
+    /// `other` must be non-empty (`is_some()`): on a default reader the
+    /// navigator's root is dangling.
     #[inline]
-    pub(crate) fn init_last_from(&mut self, other: &Self) -> &'a [u8] {
+    pub(crate) unsafe fn init_last_from(&mut self, other: &Self) -> &'a [u8] {
         debug_assert!(other.is_some());
-        // SAFETY: `other`'s initialized reader guarantees its root is live
-        // and well-formed for `'a`; this reader borrows that same tree.
+        // SAFETY: `other` is an initialized reader (this fn's contract), so
+        // its root is live and well-formed for `'a`; this reader borrows that
+        // same tree.
         unsafe {
             let tree = other.navigator.btree();
             let edge = self.navigator.init_last(tree);
@@ -123,12 +129,14 @@ impl<'a> CordRepBtreeReader<'a> {
 
     /// Navigates to and returns the previous data edge.
     ///
-    /// The caller must not call this while positioned at the first edge.
+    /// # Safety
+    ///
+    /// The reader must be non-empty (`is_some()`) and not positioned at the
+    /// first data edge: there `navigator.previous()` returns null.
     #[inline]
-    pub(crate) fn previous(&mut self) -> &'a [u8] {
-        // SAFETY: initialization establishes a live tree for `'a`; the
-        // caller's remaining-byte accounting rules out the null result at
-        // the beginning of the tree.
+    pub(crate) unsafe fn previous(&mut self) -> &'a [u8] {
+        // SAFETY: per this fn's contract the tree is live for `'a` and a
+        // previous edge exists, so the navigator returns a non-null edge.
         unsafe {
             let edge = self.navigator.previous();
             debug_assert!(!edge.is_null());

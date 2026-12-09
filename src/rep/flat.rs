@@ -175,10 +175,14 @@ pub(crate) fn new_large(len: usize) -> *mut CordRep {
 /// *contents* would round to, to decide whether the buffer is itself a
 /// larger size class than its data needs.
 ///
+/// Like [`new`], `len` is clamped to `MAX_FLAT_LENGTH`, so the result never
+/// exceeds it (and the size computation cannot overflow).
+///
 /// Only `serde_impl`'s `visit_seq` needs this today, hence the feature gate.
 #[cfg(feature = "serde")]
 #[inline]
 pub(crate) fn capacity_for(len: usize) -> usize {
+    let len = len.min(MAX_FLAT_LENGTH);
     round_up_for_tag((len + FLAT_OVERHEAD).max(MIN_FLAT_SIZE)) - FLAT_OVERHEAD
 }
 
@@ -427,6 +431,23 @@ mod tests {
             assert!(capacity(rep) >= 111);
             assert_eq!(super::super::edge_data(rep), b"hello world");
             delete(rep);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn capacity_for_matches_new_and_clamps() {
+        for len in [0, 1, MIN_FLAT_LENGTH, 100, 1000, MAX_FLAT_LENGTH - 1, MAX_FLAT_LENGTH] {
+            let rep = new(len);
+            // SAFETY: `rep` is a fresh flat from `new`, freed exactly once.
+            unsafe {
+                assert_eq!(capacity_for(len), capacity(rep), "len {len}");
+                delete(rep);
+            }
+        }
+        // Like `new`, oversized requests clamp instead of overflowing.
+        for len in [MAX_FLAT_LENGTH + 1, 1 << 20, usize::MAX - FLAT_OVERHEAD, usize::MAX] {
+            assert_eq!(capacity_for(len), MAX_FLAT_LENGTH, "len {len}");
         }
     }
 }

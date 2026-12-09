@@ -1221,8 +1221,10 @@ fn is_valid() {
     unsafe {
         assert!(!CordRepBtree::is_valid(core::ptr::null(), false));
 
+        // An empty node is never a valid tree: `back()`, `edge_at()` and
+        // `Navigator::init` all require at least one edge.
         let empty = CordRepBtree::new_node(0);
-        assert!(CordRepBtree::is_valid(empty, false));
+        assert!(!CordRepBtree::is_valid(empty, false));
         unref(empty.as_rep());
 
         for as_tree in [false, true] {

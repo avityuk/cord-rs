@@ -268,6 +268,27 @@ fn accounting_modes_diverge_under_sharing() {
     drop(doubled);
 }
 
+/// `Total` counts shared memory once per reference, so a cord whose many
+/// edges all view one large buffer can report more than `usize::MAX` bytes
+/// on 32-bit targets: the estimate must saturate instead of overflowing
+/// (a panic in debug builds, a tiny wrapped value in release).
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn total_memory_usage_saturates_instead_of_overflowing() {
+    // Each 1 KiB slice keeps (and is charged for) the whole 1 MiB buffer.
+    let big = Cord::from(vec![b'x'; 1 << 20]);
+    let mut cord = big.slice(..1 << 10);
+    drop(big);
+    // 2^12 references * 1 MiB = 4 GiB > usize::MAX.
+    for _ in 0..12 {
+        let copy = cord.clone();
+        cord.append(&copy);
+    }
+    assert_eq!(cord.len(), 1 << 22);
+    assert_eq!(cord.estimated_memory_usage(TOTAL), usize::MAX);
+    assert!(cord.estimated_memory_usage(TOTAL_MORE_PRECISE) < 2 << 20);
+}
+
 #[test]
 fn total_more_precise_is_fast_on_self_appended_cords() {
     // GitHub issue #5: `TotalMorePrecise` re-walked shared subtrees, taking
