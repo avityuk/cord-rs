@@ -2510,11 +2510,20 @@ impl CordRepBtree {
     ///
     /// # Safety
     ///
-    /// `tree` must be non-null and point to a live `CordRepBtree` — that is,
-    /// the very thing this function otherwise checks; unlike the rest of the
-    /// module it must tolerate a *structurally* invalid tree (that's the
-    /// point of validation) but the pointer and its immediate header must
-    /// still be dereferenceable.
+    /// This validates *structure* (lengths, heights, tags, edge ranges), not
+    /// memory safety, so the memory it reads must already be sound:
+    ///
+    /// - `tree` must be non-null and point to a live `CordRepBtree` whose
+    ///   header is dereferenceable.
+    /// - If `begin() < end() <= capacity()` holds (the checks that guard the
+    ///   edge loop), every edge slot in `begin()..end()` must be initialized,
+    ///   and each non-null edge must point to a live rep whose layout
+    ///   matches its tag (a `CordRepBtree` for the `BTREE` tag, and so on),
+    ///   because the loop reads each edge's tag, length and, for btree
+    ///   children, height.
+    /// - When the check recurses (`!shallow`, or exhaustive validation
+    ///   enabled), the same contract applies to every btree child in turn,
+    ///   down to the leaves.
     pub(crate) unsafe fn check_valid(tree: *const CordRepBtree, shallow: bool) -> Result<(), String> {
         unsafe {
             macro_rules! check {

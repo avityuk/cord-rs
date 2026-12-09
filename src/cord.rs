@@ -1139,7 +1139,8 @@ impl Cord {
             // confirms its tag is SUBSTRING.
             *unsafe { unique.substring_start_mut() } += n;
             // SAFETY: the substring now starts `n` bytes later and still ends
-            // where it did, so `tree_len - n` bytes of its child remain.
+            // where it did, so `tree_len - n` bytes of its child remain; that
+            // is nonzero (`n < tree_len` above), as a `Cord`'s tree must be.
             unsafe { unique.set_len(tree_len - n) };
             return;
         }
@@ -1195,7 +1196,8 @@ impl Cord {
             debug_assert!(unique.as_ref().is_flat() || unique.as_ref().is_substring());
             // In-place mutation: shrink the length.
             // SAFETY: shrinking a flat or substring keeps its length within
-            // the bytes it already held.
+            // the bytes it already held, and `n < tree_len` above keeps it
+            // nonzero, as a `Cord`'s tree must be.
             unsafe { unique.set_len(tree_len - n) };
             return;
         }

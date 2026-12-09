@@ -1127,6 +1127,12 @@ impl<'a> UniqueRep<'a> {
     /// substring, at most its child's length minus its `start`; for any
     /// other rep, its current length. Readers (`FlatRef::data`,
     /// `edge_data`, ...) trust `length` to bound the payload.
+    ///
+    /// `len` must also keep the invariants of the handle that owns the rep.
+    /// In particular, `0` is invalid for a rep borrowed from a `Cord`,
+    /// because an empty `Cord` must be inline and a tree rep is never empty.
+    /// It is valid for a flat that a `CordBuffer` owns, where an empty
+    /// buffer is a legitimate state.
     #[inline]
     pub(crate) unsafe fn set_len(&mut self, len: usize) {
         // SAFETY: exclusive access per `self`'s invariant; `len`'s validity
