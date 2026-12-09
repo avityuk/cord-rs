@@ -135,7 +135,7 @@ fn new_destroy_empty_tree() {
         let tree = CordRepBtree::new_node(0);
         assert_eq!(tree.size(), 0);
         assert_eq!(tree.height(), 0);
-        assert!(edges_of(tree).is_empty());
+        assert_eq!(edges_of(tree), []);
         CordRepBtree::destroy(tree);
     }
 }
@@ -146,7 +146,7 @@ fn new_destroy_empty_tree_at_height() {
         let tree = CordRepBtree::new_node(3);
         assert_eq!(tree.size(), 0);
         assert_eq!(tree.height(), 3);
-        assert!(edges_of(tree).is_empty());
+        assert_eq!(edges_of(tree), []);
         CordRepBtree::destroy(tree);
     }
 }
