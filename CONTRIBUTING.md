@@ -76,7 +76,7 @@ addition to the gate (CI enforces all of them; they are faster to iterate on
 locally):
 
 ```sh
-scripts/miri.sh        # Miri with strict provenance: the unit tests (debug and release) and every integration suite (~35-45 min)
+scripts/miri.sh        # Miri with strict provenance: the unit tests (debug and release) and every integration suite (~40-50 min)
 scripts/sanitize.sh    # AddressSanitizer + ThreadSanitizer builds of the whole suite (~5 min)
 BOLERO_RANDOM_ITERATIONS=3000 cargo test --all-features --release --test model   # longer model run
 ```

@@ -33,9 +33,9 @@ const MAX_STEPS: usize = 80;
 const MAX_WRITES: usize = 8;
 
 /// Random inputs per `cargo test` run (`BOLERO_RANDOM_ITERATIONS`
-/// overrides). The inputs are short enough to run under Miri too, a few at a
-/// time.
-const ITERATIONS: usize = if cfg!(miri) { 4 } else { 300 };
+/// overrides). The inputs are short enough to run under Miri too: 16 of them
+/// take it about 2 minutes.
+const ITERATIONS: usize = if cfg!(miri) { 16 } else { 300 };
 
 /// Cap on a cord's length. A growth step that would exceed it is skipped.
 const MAX_CORD_LEN: usize = 1 << 20;

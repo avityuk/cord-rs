@@ -32,7 +32,7 @@ const MAX_STEPS: usize = 100;
 
 /// Random inputs per `cargo test` run (`BOLERO_RANDOM_ITERATIONS`
 /// overrides). The inputs are short enough to run under Miri too, a few at a
-/// time.
+/// time: a case takes it about 40 seconds on average.
 const ITERATIONS: usize = if cfg!(miri) { 4 } else { 300 };
 
 /// Cap on the cord's length: appending the cord to itself doubles it, and a
