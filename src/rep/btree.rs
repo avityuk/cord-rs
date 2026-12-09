@@ -477,13 +477,14 @@ pub(crate) trait BtreePtr: Copy {
     ///
     /// # Safety
     ///
-    /// In addition to the trait-level `# Safety`, requires `n <= length()`
-    /// and the node to be non-empty (see [`back`](Self::back)): an
-    /// out-of-range `n` walks `index` below `begin()`, underflowing.
+    /// In addition to the trait-level `# Safety`, requires
+    /// `0 < n <= length()` and the node to be non-empty (see
+    /// [`back`](Self::back)): an out-of-range `n` (including `0`, which
+    /// strips every edge) walks `index` below `begin()`, underflowing.
     #[inline]
     unsafe fn index_of_length(self, n: usize) -> Position {
         unsafe {
-            debug_assert!(n <= self.length());
+            debug_assert!(n > 0 && n <= self.length());
             let mut index = self.back();
             let mut strip = self.length() - n;
             while strip >= self.edge(index).length() {
@@ -1246,12 +1247,13 @@ impl CordRepBtree {
     /// # Safety
     ///
     /// `this` must be a non-null pointer to a live, well-formed btree node
-    /// with `this.begin() <= end <= this.capacity()`; it is borrowed, not
+    /// with `this.begin() <= end <= this.end()` (edges past `this.end()`
+    /// are not live, so the copy must not ref them); it is borrowed, not
     /// consumed.
     #[inline]
     unsafe fn copy_begin_to(this: *mut CordRepBtree, end: usize, new_length: usize) -> *mut CordRepBtree {
         unsafe {
-            debug_assert!(end <= this.capacity());
+            debug_assert!(end <= this.end());
             debug_assert!(end >= this.begin());
             let tree = Self::copy_raw(this, new_length);
             tree.set_end(end);
@@ -1485,8 +1487,14 @@ impl CordRepBtree {
         unsafe {
             let idx = this.index::<IS_BACK>();
             let result = if owned {
-                unref(this.edge(idx));
-                OpResult { tree: this, action: Action::InPlace }
+                // Install the new edge before releasing the old one, so the
+                // node never holds a dangling edge, even if dropping the old
+                // edge's owner panics.
+                let old = this.edge(idx);
+                this.set_edge_ptr(idx, edge);
+                this.add_length(delta);
+                unref(old);
+                return OpResult { tree: this, action: Action::InPlace };
             } else {
                 // Copy containing all unchanged edges: [begin, back) or
                 // [begin + 1, end) depending on the edge type.
@@ -1572,7 +1580,9 @@ impl CordRepBtree {
         extra: usize,
     ) -> (usize, &[u8]) {
         unsafe {
-            let f = flat::new(data.len() + extra);
+            // Cap `extra` like `flat::create` does: `flat::new` clamps to
+            // `MAX_FLAT_LENGTH` anyway, and a huge `extra` must not overflow.
+            let f = flat::new(data.len() + extra.min(flat::MAX_FLAT_LENGTH));
             let n = data.len().min(flat::capacity(f));
             f.set_length(n);
             this.set_edge_ptr(idx, f);
@@ -2520,7 +2530,8 @@ impl CordRepBtree {
             check!(tree.height() <= MAX_HEIGHT);
             check!(tree.begin() < tree.capacity());
             check!(tree.end() <= tree.capacity());
-            check!(tree.begin() <= tree.end());
+            // Non-empty: `back()`, `edge_at()` and `Navigator::init` rely on it.
+            check!(tree.begin() < tree.end());
             let mut child_length = 0usize;
             for edge in tree.edges() {
                 check!(!edge.is_null());

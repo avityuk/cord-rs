@@ -1118,11 +1118,19 @@ impl<'a> UniqueRep<'a> {
         self.ptr.as_ptr()
     }
 
-    /// Sets this rep's `length`. Sound because `self`'s invariant is
-    /// exclusive access.
+    /// Sets this rep's `length`, like [`Vec::set_len`].
+    ///
+    /// # Safety
+    ///
+    /// `len` must describe bytes the rep really holds: for a flat, at most
+    /// its capacity, with the first `len` bytes initialized; for a
+    /// substring, at most its child's length minus its `start`; for any
+    /// other rep, its current length. Readers (`FlatRef::data`,
+    /// `edge_data`, ...) trust `length` to bound the payload.
     #[inline]
-    pub(crate) fn set_len(&mut self, len: usize) {
-        // SAFETY: exclusive access per `self`'s invariant.
+    pub(crate) unsafe fn set_len(&mut self, len: usize) {
+        // SAFETY: exclusive access per `self`'s invariant; `len`'s validity
+        // is this fn's own contract.
         unsafe { self.ptr.as_ptr().set_length(len) };
     }
 

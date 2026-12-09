@@ -210,7 +210,9 @@ fn prepare_append_region(root: &mut rep::UniqueRep<'_>, src: &[u8]) -> usize {
     }
     // Vec-like order: fill the spare capacity, then commit the new length.
     spare[..n].write_copy_of_slice(&src[..n]);
-    root.set_len(in_use + n);
+    // SAFETY: `root` is a flat whose first `in_use + n` bytes are now
+    // initialized, all within its capacity (`n <= spare.len()`).
+    unsafe { root.set_len(in_use + n) };
     n
 }
 
@@ -766,7 +768,9 @@ impl Cord {
             // above.
             let spare = unsafe { unique.flat_spare_capacity_mut() };
             self.copy_to_uninit(&mut spare[..total_size]);
-            unique.set_len(total_size);
+            // SAFETY: the flat's first `total_size` bytes (within its
+            // capacity: `spare` held them) were just initialized.
+            unsafe { unique.set_len(total_size) };
             owned
         } else {
             let mut buffer: Vec<u8> = Vec::with_capacity(total_size);
@@ -1134,7 +1138,9 @@ impl Cord {
             // borrows, and `is_substring` (`tree.is_substring()` above)
             // confirms its tag is SUBSTRING.
             *unsafe { unique.substring_start_mut() } += n;
-            unique.set_len(tree_len - n);
+            // SAFETY: the substring now starts `n` bytes later and still ends
+            // where it did, so `tree_len - n` bytes of its child remain.
+            unsafe { unique.set_len(tree_len - n) };
             return;
         }
         // SAFETY: standard rep manipulation; `substring` returns a fresh
@@ -1188,7 +1194,9 @@ impl Cord {
         if !is_external && let Some(mut unique) = self.data.tree_unique() {
             debug_assert!(unique.as_ref().is_flat() || unique.as_ref().is_substring());
             // In-place mutation: shrink the length.
-            unique.set_len(tree_len - n);
+            // SAFETY: shrinking a flat or substring keeps its length within
+            // the bytes it already held.
+            unsafe { unique.set_len(tree_len - n) };
             return;
         }
         // SAFETY: standard rep manipulation; `substring` returns a fresh
@@ -1745,7 +1753,7 @@ impl Cord {
         if let Some(rep) = self.tree_ref() {
             // SAFETY: `rep` is live for as long as this borrow of `self`,
             // which outlives this call.
-            result += unsafe {
+            result = result.saturating_add(unsafe {
                 match accounting {
                     MemoryAccounting::FairShare => {
                         rep::analysis::estimated_fair_share_memory_usage(rep.as_ptr())
@@ -1755,7 +1763,7 @@ impl Cord {
                     }
                     MemoryAccounting::Total => rep::analysis::estimated_memory_usage(rep.as_ptr()),
                 }
-            };
+            });
         }
         result
     }
