@@ -34,7 +34,10 @@ const MAX_STEPS: usize = 120;
 
 /// Random inputs per `cargo test` run when `BOLERO_RANDOM_ITERATIONS` is unset.
 /// Under Miri, which interprets every step, this test only replays saved crash
-/// inputs, and `miri_short_sequences` does the random run instead.
+/// inputs, and `miri_short_sequences` does the random run instead. The 0 here
+/// only avoids generating inputs that would be skipped: `BOLERO_RANDOM_ITERATIONS`
+/// takes precedence over it, so [`replays_here`] is what keeps full-length
+/// random cases out of Miri.
 const ITERATIONS: usize = if cfg!(miri) { 0 } else { 200 };
 
 /// Upper bound (exclusive) on the operations in `miri_short_sequences`'s
@@ -347,7 +350,18 @@ fn cord_matches_vec_oracle() {
         .with_iterations(ITERATIONS)
         .with_max_len(MAX_INPUT_LEN)
         .with_shrink_time(SHRINK_TIME)
-        .for_each(|input: &Input| run(&input.ops, &input.checks));
+        .for_each(|input: &Input| {
+            if replays_here() {
+                run(&input.ops, &input.checks);
+            }
+        });
+}
+
+/// Whether `cord_matches_vec_oracle` runs the current input: always natively,
+/// and under Miri only saved crash inputs (read from a file), never random
+/// ones, whatever `BOLERO_RANDOM_ITERATIONS` asks for.
+fn replays_here() -> bool {
+    !cfg!(miri) || bolero::current_context().is_some_and(|ctx| ctx.input.file.is_some())
 }
 
 #[test]
