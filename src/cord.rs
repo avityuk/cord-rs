@@ -665,6 +665,9 @@ impl Cord {
     /// Appends a large owned buffer, adopting it if worthwhile.
     pub(crate) fn append_owned<O: StableBytes>(&mut self, owner: O, capacity: usize) {
         let len = owner.as_bytes().len();
+        // Checked here, while `owner` can still be dropped before the
+        // overflow panic: the small path below copies from a live `owner`.
+        let owner = self.check_length_of(len, owner);
         if len <= MAX_BYTES_TO_COPY {
             self.append_slice(owner.as_bytes());
         } else {
@@ -686,6 +689,9 @@ impl Cord {
     /// Prepends a large owned buffer, adopting it if worthwhile.
     pub(crate) fn prepend_owned<O: StableBytes>(&mut self, owner: O, capacity: usize) {
         let len = owner.as_bytes().len();
+        // Checked here, while `owner` can still be dropped before the
+        // overflow panic: the small path below copies from a live `owner`.
+        let owner = self.check_length_of(len, owner);
         if len <= MAX_BYTES_TO_COPY {
             self.prepend_slice(owner.as_bytes());
         } else {

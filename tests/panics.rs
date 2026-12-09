@@ -250,13 +250,15 @@ mod length_overflow {
             assert_eq!(message, "owner drop");
             assert_eq!(cord.len(), usize::MAX - 5);
 
+            // Large owners are adopted as a rep; small ones (at most
+            // `MAX_BYTES_TO_COPY`) are copied while the owner is still live.
             #[cfg(feature = "bytes")]
-            {
+            for size in [4096, 64] {
                 let message = panic_message(&mut cord, |c| {
-                    let src = bytes::Bytes::from_owner(PanicOnDrop(vec![b'b'; 4096]));
+                    let src = bytes::Bytes::from_owner(PanicOnDrop(vec![b'b'; size]));
                     if append { c.append(src) } else { c.prepend(src) }
                 });
-                assert_eq!(message, "owner drop");
+                assert_eq!(message, "owner drop", "size {size}");
                 assert_eq!(cord.len(), usize::MAX - 5);
             }
         }
