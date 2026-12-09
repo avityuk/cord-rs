@@ -17,6 +17,9 @@ categories = ["data-structures", "memory-management", "no-std"]
 include = [
     "src/**",
     "tests/**",
+    # The fuzzer's local working corpus (git-ignored, but `include` bypasses
+    # .gitignore); committed crash inputs under tests/__fuzz__ still ship.
+    "!tests/__fuzz__/*/corpus/**",
     "benches/**",
     "scripts/*.sh",
     "README.md",
