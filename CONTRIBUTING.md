@@ -179,10 +179,11 @@ scripts/fuzz.sh                  # 10 minutes
 FUZZ_TIME=1h scripts/fuzz.sh     # longer
 ```
 
-The fuzzer's working corpus goes to
-`tests/__fuzz__/cord_matches_vec_oracle/corpus/` (git-ignored). A failing
-input goes to `.../crashes/`, and `cargo test` replays everything in that
-directory before its random inputs. Commit the crash file together with its
+The fuzzer's working corpus goes to `.fuzz/corpus/` (git-ignored), and the
+next run starts from it. A failing input goes to
+`tests/__fuzz__/cord_matches_vec_oracle/crashes/`, and `cargo test` (Miri and
+the sanitizer runs included) replays everything in that directory before its
+random inputs. Commit the crash file together with its
 fix so it stays a regression test. A saved input is decoded by the generators
 in `tests/model.rs`, so changing `Input`, `Op` or `Data` reinterprets old
 files; they still run, but no longer replay the original failure.

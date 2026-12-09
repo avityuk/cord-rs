@@ -10,8 +10,8 @@ export MIRIFLAGS="${MIRIFLAGS:--Zmiri-strict-provenance}"
 cargo +nightly miri test --all-features --lib "$@"
 cargo +nightly miri test --all-features --test cord "$@"
 cargo +nightly miri test --all-features --test cord_buffer "$@"
-# The model test's bolero harness first replays any saved inputs under
-# tests/__fuzz__/, and listing that directory is file-system access Miri's
+# The model test's bolero harness first replays any saved crash inputs under
+# tests/__fuzz__/, and looking for that directory is file-system access Miri's
 # isolation forbids, so this one leg runs with isolation disabled, strict
 # provenance kept. It runs 8 random inputs under Miri (see ITERATIONS in
 # tests/model.rs); BOLERO_RANDOM_ITERATIONS overrides.

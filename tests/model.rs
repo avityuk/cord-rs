@@ -4,8 +4,8 @@
 //! This is a [bolero] harness, so one test serves two purposes:
 //!
 //! - `cargo test` runs it on random inputs (200 by default;
-//!   `BOLERO_RANDOM_ITERATIONS` overrides), and first replays any inputs saved
-//!   under `tests/__fuzz__/cord_matches_vec_oracle/{corpus,crashes}`. A failure
+//!   `BOLERO_RANDOM_ITERATIONS` overrides), and first replays any failing
+//!   inputs saved under `tests/__fuzz__/cord_matches_vec_oracle/crashes`. A failure
 //!   is shrunk and printed along with the `BOLERO_RANDOM_SEED` that reproduces
 //!   it.
 //! - `scripts/fuzz.sh` runs the same harness under a coverage-guided fuzzer

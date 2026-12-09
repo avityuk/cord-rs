@@ -3,8 +3,10 @@
 # fuzzer: libFuzzer with AddressSanitizer, driven by cargo-bolero. The harness
 # is the same one `cargo test` runs on random inputs; here the fuzzer keeps
 # and mutates the inputs that reach new code. Inputs it finds interesting go
-# to tests/__fuzz__/cord_matches_vec_oracle/corpus (git-ignored), failing ones
-# to .../crashes, which `cargo test` then replays on every run.
+# to .fuzz/corpus (git-ignored, reused by the next run). Failing ones go to
+# tests/__fuzz__/cord_matches_vec_oracle/crashes, which `cargo test` replays
+# on every run. The corpus stays out of tests/__fuzz__ because `cargo test`
+# (and so scripts/miri.sh) would replay all of it too.
 #
 # Runs for FUZZ_TIME (default 10min; any duration cargo-bolero's -T accepts,
 # such as 30s or 1h); extra arguments go to `cargo bolero test`. CI runs it
@@ -19,5 +21,6 @@ cd "$(dirname "$0")/.."
 cargo +nightly bolero test cord_matches_vec_oracle \
   --all-features \
   --max-input-length 16384 \
+  --corpus-dir .fuzz/corpus \
   -T "${FUZZ_TIME:-10min}" \
   "$@"

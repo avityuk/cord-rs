@@ -194,7 +194,7 @@ jobs:
       # run starts where the last one stopped instead of from scratch.
       - uses: actions/cache@v4
         with:
-          path: tests/__fuzz__/cord_matches_vec_oracle/corpus
+          path: .fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
       - run: ./scripts/fuzz.sh
