@@ -786,30 +786,34 @@ fn truncate_keeps_the_prefix_when_a_discarded_owner_panics() {
     // the node being trimmed, and its ancestors) owned by nobody: Miri's leak
     // checker caught it. Like `Vec::truncate`, the cord must now keep the
     // truncated contents, and everything discarded is still released.
-    for (edges, keep) in [(3usize, 1usize), (40, 13), (300, 101), (300, 150)] {
+    // A cord of `edges` 512-byte edges, one of which (past `keep` edges) has
+    // a panicking owner, and the cord's bytes.
+    fn fixture(edges: usize, keep: usize) -> (Cord, Vec<u8>) {
         let mut cord = Cord::new();
-        let mut expected = Vec::new();
+        let mut bytes = Vec::new();
         for i in 0..edges {
             let chunk = vec![i as u8; 512];
+            bytes.extend_from_slice(&chunk);
             if i == usize::midpoint(keep, edges) {
                 cord.append(Cord::from_owner(PanicOnDrop(chunk)));
             } else {
                 // Not adopted, so it is copied into flats owned by the cord.
                 cord.append(&chunk[..]);
             }
-            if i < keep {
-                expected.extend_from_slice(&vec![i as u8; 512]);
-            }
         }
-        let len = keep * 512;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.truncate(len)));
-        assert!(result.is_err(), "the owner's panic propagates");
-        internal::validate(&cord).unwrap();
-        assert_eq!(cord.to_vec(), expected, "edges {edges}, keep {keep}");
-        // Same, cutting inside an edge (a partial last edge).
-        let mut shorter = cord.clone();
-        shorter.truncate(len - 100);
-        assert_eq!(shorter.to_vec(), expected[..len - 100]);
+        (cord, bytes)
+    }
+
+    for (edges, keep) in [(3usize, 1usize), (40, 13), (300, 101), (300, 150)] {
+        // Cut on an edge boundary, then inside the last kept edge (a partial
+        // edge), each time from a fresh cord still holding the owner.
+        for len in [keep * 512, keep * 512 - 100] {
+            let (mut cord, bytes) = fixture(edges, keep);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.truncate(len)));
+            assert!(result.is_err(), "the owner's panic propagates (edges {edges}, len {len})");
+            internal::validate(&cord).unwrap();
+            assert_eq!(cord.to_vec(), bytes[..len], "edges {edges}, len {len}");
+        }
     }
 }
 
