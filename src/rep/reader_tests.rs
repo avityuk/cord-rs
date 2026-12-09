@@ -259,3 +259,39 @@ fn read_exhaustive() {
         }
     }
 }
+
+#[test]
+fn skip_and_read_at_eof_return_nothing() {
+    // GitHub issue #7: `skip` and a `read` starting at the next edge
+    // (`chunk_size == 0`) used the navigator even when nothing remained.
+    unsafe {
+        let data = b"abcdefghijklmno";
+        let flats = create_flats_from_string(data, 5);
+        let node = cord_rep_btree_from_flats(&flats);
+        let mut reader = CordRepBtreeReader::new();
+
+        let chunk = reader.init(BtreeRef::from_raw(node));
+        let (chunk, tree) = reader.read(15, chunk.len());
+        assert_eq!(cord_to_string(tree_ptr(tree.as_ref())), data);
+        assert_eq!(chunk, b"");
+        assert_eq!(reader.remaining(), 0);
+        assert_eq!(reader.skip(1), b"");
+        let (chunk, tree) = reader.read(1, 0);
+        assert_eq!(chunk, b"");
+        assert!(tree.is_none());
+        assert_eq!(reader.next(), b"");
+        assert_eq!(reader.remaining(), 0);
+        drop(tree);
+
+        // `skip + edge_length` must not wrap around on a huge `skip`.
+        reader.init(BtreeRef::from_raw(node));
+        assert_eq!(reader.skip(usize::MAX), b"");
+        assert_eq!(reader.remaining(), 0);
+        reader.init(BtreeRef::from_raw(node));
+        reader.next();
+        assert_eq!(reader.skip(usize::MAX - 1), b"");
+        assert_eq!(reader.remaining(), 0);
+
+        unref(node.as_rep());
+    }
+}

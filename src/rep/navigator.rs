@@ -526,7 +526,9 @@ impl CordRepBtreeNavigator {
             // and `tree` are always freshly allocated (hence non-null) where
             // wrapped as `NonNull` below.
             let mut height = 0usize;
-            let mut length = edge_offset + n;
+            // Saturating: a sum past `usize::MAX` is necessarily past the end
+            // of the tree, which the loop below reports as an exceeded read.
+            let mut length = edge_offset.saturating_add(n);
             let mut index = self.index[0] as usize;
             let mut node = self.node[0].as_ptr();
             let mut edge = node.edge(index);
@@ -547,6 +549,12 @@ impl CordRepBtreeNavigator {
                     self.index[height] = small_u8(index);
                     height += 1;
                     if height > self.tree_height() {
+                        // EOF. The path is no longer valid here (indices at
+                        // `end()`, and levels below whole subtrees consumed
+                        // above still on earlier nodes): re-anchor it on the
+                        // tree's last edge, where `next()` leaves the
+                        // navigator at the end, so the navigator stays usable.
+                        self.init_last(self.btree());
                         subtree.set_end(subtree_end);
                         if length == 0 {
                             return ReadResult { tree: Some(NonNull::new_unchecked(subtree.as_rep())), n: 0 };

@@ -372,3 +372,48 @@ fn navigator_is_copy() {
         unref(tree.as_rep());
     }
 }
+
+#[test]
+fn read_to_or_past_eof_leaves_navigator_on_last_edge() {
+    // GitHub issue #7: a read reaching EOF left `index` at `end()` on every
+    // exhausted level, so a later `current()`/`next()` indexed past the
+    // populated edges.
+    for &count in COUNTS {
+        unsafe {
+            let f = Fixture::new(count);
+            let last = *f.flats.last().expect("non-empty");
+            let len = f.tree.length();
+            let mut nav = CordRepBtreeNavigator::new();
+
+            // Exactly to EOF.
+            nav.init_first(f.tree);
+            let result = nav.read(1, len - 1);
+            unref(result.tree.expect("read produced a tree").as_ptr());
+            assert_eq!(result.n, 0);
+            assert_eq!(nav.current(), last);
+            assert!(nav.next().is_null());
+            assert_eq!(nav.current(), last);
+
+            // Past EOF.
+            nav.init_first(f.tree);
+            assert!(nav.read(1, len).tree.is_none());
+            assert_eq!(nav.current(), last);
+            assert!(nav.next().is_null());
+        }
+    }
+}
+
+#[test]
+fn read_with_huge_length_is_a_read_past_eof() {
+    // GitHub issue #7: `edge_offset + n` wrapped around for `n` near
+    // `usize::MAX`, taking the single-edge fast path with a bogus length.
+    for &count in COUNTS {
+        unsafe {
+            let f = Fixture::new(count);
+            let mut nav = CordRepBtreeNavigator::new();
+            nav.init_first(f.tree);
+            assert!(nav.read(1, usize::MAX).tree.is_none());
+            assert_eq!(nav.current(), *f.flats.last().expect("non-empty"));
+        }
+    }
+}
