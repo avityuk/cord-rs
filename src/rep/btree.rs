@@ -97,6 +97,77 @@ pub(crate) struct Position {
     pub(crate) n: usize,
 }
 
+/// Releases edges `[next, end)` of `tree`, then (if `delete_node`) frees the
+/// node itself, when dropped. Release loops drive it with
+/// [`next_edge`](Self::next_edge), so normally nothing is left to release by
+/// the time it drops; but if releasing an edge unwinds (a `from_owner`
+/// destructor may panic), dropping it releases the edges that loop had not
+/// reached yet and frees the node, so that panic does not leak the rest of
+/// the tree. (A second panic while doing so aborts, as for any panic during
+/// unwinding.)
+struct ReleaseEdges {
+    tree: *mut CordRepBtree,
+    next: usize,
+    end: usize,
+    delete_node: bool,
+}
+
+impl ReleaseEdges {
+    /// Releases all of `tree`'s edges, then frees `tree`.
+    ///
+    /// # Safety
+    ///
+    /// `tree` must be a non-null pointer to a live, well-formed btree node
+    /// whose reference count has reached zero, owned by the caller; it and
+    /// its edges' references are consumed.
+    #[inline]
+    unsafe fn all(tree: *mut CordRepBtree) -> Self {
+        // SAFETY: `tree` is live per this fn's contract.
+        let (next, end) = unsafe { (tree.begin(), tree.end()) };
+        Self { tree, next, end, delete_node: true }
+    }
+
+    /// Hands the next edge's reference to the caller, if any edge is left.
+    #[inline]
+    fn next_edge(&mut self) -> Option<*mut CordRep> {
+        if self.next == self.end {
+            return None;
+        }
+        // SAFETY: `begin() <= next < end <= tree.end()`, an edge whose
+        // reference this guard still owns (the constructors' contract).
+        let edge = unsafe { self.tree.edge(self.next) };
+        self.next += 1;
+        Some(edge)
+    }
+}
+
+impl Drop for ReleaseEdges {
+    #[inline]
+    fn drop(&mut self) {
+        while let Some(edge) = self.next_edge() {
+            // SAFETY: `next_edge` handed over this guard's reference.
+            unsafe { unref(edge) };
+        }
+        if self.delete_node {
+            // SAFETY: the node is owned by this guard (constructors'
+            // contract) and every edge reference it held has been released.
+            unsafe { CordRepBtree::delete(self.tree) };
+        }
+    }
+}
+
+/// Releases one reference on the wrapped rep when dropped. Armed around an
+/// operation that may unwind, and `mem::forget`-ed once it succeeds.
+struct UnrefOnDrop(*mut CordRep);
+
+impl Drop for UnrefOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: the guard owns one reference on a live rep (its users'
+        // contract).
+        unsafe { unref(self.0) };
+    }
+}
+
 /// Result of `extract_append_buffer`: the remaining tree (`None` if the
 /// whole tree was consumed) and the extracted flat (`None` on failure).
 #[derive(Clone, Copy)]
@@ -1101,7 +1172,10 @@ impl CordRepBtree {
     #[inline]
     pub(crate) unsafe fn unref_edges(tree: *mut CordRepBtree, begin: usize, end: usize) {
         unsafe {
-            for edge in tree.edges_range(begin, end) {
+            debug_assert!(tree.begin() <= begin && begin <= end && end <= tree.end());
+            // `tree` owns the references on edges `[begin, end)`, consumed here.
+            let mut edges = ReleaseEdges { tree, next: begin, end, delete_node: false };
+            while let Some(edge) = edges.next_edge() {
                 if !edge.ref_dec() {
                     core::hint::cold_path();
                     super::destroy(edge);
@@ -1123,12 +1197,13 @@ impl CordRepBtree {
         unsafe {
             match tree.height() {
                 0 => {
-                    for edge in tree.edges() {
+                    let mut edges = ReleaseEdges::all(tree);
+                    while let Some(edge) = edges.next_edge() {
                         if !edge.ref_dec() {
                             super::destroy(edge);
                         }
                     }
-                    Self::delete(tree);
+                    // Dropping `edges` deletes `tree`.
                 }
                 1 => Self::destroy_tree::<1>(tree),
                 _ => Self::destroy_tree::<2>(tree),
@@ -1150,12 +1225,13 @@ impl CordRepBtree {
     /// `SIZE == 1` iff `tree.height() == 1`.
     unsafe fn destroy_tree<const SIZE: usize>(tree: *mut CordRepBtree) {
         unsafe {
-            for node in tree.edges() {
+            let mut nodes = ReleaseEdges::all(tree);
+            while let Some(node) = nodes.next_edge() {
                 if node.ref_dec() {
                     continue;
                 }
-                let node = as_btree(node);
-                for edge in node.edges() {
+                let mut edges = ReleaseEdges::all(as_btree(node));
+                while let Some(edge) = edges.next_edge() {
                     if edge.ref_dec() {
                         continue;
                     }
@@ -1165,9 +1241,9 @@ impl CordRepBtree {
                         Self::destroy(as_btree(edge));
                     }
                 }
-                Self::delete(node);
+                // Dropping `edges` deletes `node`.
             }
-            Self::delete(tree);
+            // Dropping `nodes` deletes `tree`.
         }
     }
 
@@ -1301,8 +1377,18 @@ impl CordRepBtree {
         unsafe {
             let front = tree.edge(tree.begin());
             if tree.as_rep().ref_is_one() {
-                Self::unref_edges(tree, tree.begin() + 1, tree.end());
-                Self::delete(tree);
+                // If releasing an edge unwinds, `front` (whose reference was
+                // to be handed to the caller) is released along with the rest.
+                let front_guard = UnrefOnDrop(front);
+                // SAFETY: `tree` is uniquely owned and consumed here; it owns
+                // the references on edges `[begin() + 1, end())`.
+                let mut rest =
+                    ReleaseEdges { tree, next: tree.begin() + 1, end: tree.end(), delete_node: true };
+                while let Some(edge) = rest.next_edge() {
+                    unref(edge);
+                }
+                drop(rest); // Deletes `tree`.
+                core::mem::forget(front_guard);
             } else {
                 ref_rep(front);
                 unref(tree.as_rep());
