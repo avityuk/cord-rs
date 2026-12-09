@@ -771,11 +771,46 @@ fn truncate_is_sound_when_a_dropped_owner_panics() {
     cord.append(Cord::from_owner(PanicOnDrop(vec![1; 512])));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.truncate(1024)));
     assert!(result.is_err(), "the owner's panic propagates");
-    // The cord's contents are unspecified after the panic, but it must stay
-    // valid and usable.
+    // The truncation took effect before the discarded owner was dropped.
     internal::validate(&cord).unwrap();
+    assert_eq!(cord.to_vec(), vec![2u8; 1024]);
     cord.append(b"tail");
     assert!(cord.to_vec().ends_with(b"tail"));
+}
+
+#[test]
+fn truncate_keeps_the_prefix_when_a_discarded_owner_panics() {
+    // Review finding on the issue #2 fix: `truncate` takes the tree out of
+    // the cord and trims it in place, releasing the discarded suffix as it
+    // goes. A panicking owner in that suffix left the retained prefix (and
+    // the node being trimmed, and its ancestors) owned by nobody: Miri's leak
+    // checker caught it. Like `Vec::truncate`, the cord must now keep the
+    // truncated contents, and everything discarded is still released.
+    for (edges, keep) in [(3usize, 1usize), (40, 13), (300, 101), (300, 150)] {
+        let mut cord = Cord::new();
+        let mut expected = Vec::new();
+        for i in 0..edges {
+            let chunk = vec![i as u8; 512];
+            if i == usize::midpoint(keep, edges) {
+                cord.append(Cord::from_owner(PanicOnDrop(chunk)));
+            } else {
+                // Not adopted, so it is copied into flats owned by the cord.
+                cord.append(&chunk[..]);
+            }
+            if i < keep {
+                expected.extend_from_slice(&vec![i as u8; 512]);
+            }
+        }
+        let len = keep * 512;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cord.truncate(len)));
+        assert!(result.is_err(), "the owner's panic propagates");
+        internal::validate(&cord).unwrap();
+        assert_eq!(cord.to_vec(), expected, "edges {edges}, keep {keep}");
+        // Same, cutting inside an edge (a partial last edge).
+        let mut shorter = cord.clone();
+        shorter.truncate(len - 100);
+        assert_eq!(shorter.to_vec(), expected[..len - 100]);
+    }
 }
 
 #[test]

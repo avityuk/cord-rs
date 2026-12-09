@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use crate::buffer::{ConsumedBuffer, CordBuffer};
 use crate::inline_data::{InlineData, Repr};
 use crate::iter::{Bytes, Chunks, Cursor, ForwardChunks};
-use crate::rep::btree::{BtreePtr, CordRepBtree, as_btree};
+use crate::rep::btree::{BtreePtr, CordRepBtree, DeferredRelease, as_btree};
 use crate::rep::external::{CordRepExternal, GlobalBytes, StableBytes};
 use crate::rep::flat::{self, MAX_FLAT_LENGTH};
 use crate::rep::{
@@ -1178,17 +1178,26 @@ impl Cord {
             return;
         }
         if tree.is_btree() {
-            // Take the tree out of `self` first: `remove_suffix` releases the
-            // discarded suffix, which may run a `from_owner` destructor that
-            // panics, and `self` must not point at the consumed tree then
-            // (on such a panic `self` is left empty).
-            // (`take_tree` always returns the tree here: `tree_ref` found one.)
+            // `remove_suffix` defers releasing the discarded suffix (which
+            // may run a panicking `from_owner` destructor) to `released`,
+            // dropped only once `self` holds the shortened tree again: on
+            // such a panic `self` keeps the truncated contents, and nothing
+            // leaks. (`take_tree` always returns the tree here: `tree_ref`
+            // found one.)
             if let Some(cur) = self.data.take_tree() {
+                let mut released = DeferredRelease::new();
                 // SAFETY: `remove_suffix` adopts `cur`'s reference and returns
-                // the shortened tree, so no separate `unref` is needed.
-                let owned =
-                    unsafe { OwnedRep::from_raw(CordRepBtree::remove_suffix(as_btree(cur.into_raw()), n)) };
+                // the shortened tree, so no separate `unref` is needed; that
+                // tree is stored before `released` drops.
+                let owned = unsafe {
+                    OwnedRep::from_raw(CordRepBtree::remove_suffix(
+                        as_btree(cur.into_raw()),
+                        n,
+                        &mut released,
+                    ))
+                };
                 self.data.set_tree(owned);
+                drop(released);
             }
             return;
         }

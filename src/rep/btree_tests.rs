@@ -12,7 +12,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::btree::{BtreePtr, CordRepBtree, ExtractResult, MAX_CAPACITY, MAX_HEIGHT, as_btree};
+use super::btree::{
+    BtreePtr, CordRepBtree, DeferredRelease, ExtractResult, MAX_CAPACITY, MAX_HEIGHT, as_btree,
+};
 use super::test_util::*;
 use super::{
     BTREE, CordRep, CordRepSubstring, FLAT, RepPtr, SUBSTRING, edge_data, flat, is_data_edge, ref_rep, unref,
@@ -698,11 +700,16 @@ fn remove_suffix() {
                     // RemoveSuffix(<all>)
                     let mut refs = AutoUnref::new();
                     let node = refs.ref_if(shared, create_tree_from_string(&data, 512));
-                    assert!(CordRepBtree::remove_suffix(node, data.len()).is_null());
+                    assert!(
+                        CordRepBtree::remove_suffix(node, data.len(), &mut DeferredRelease::new()).is_null()
+                    );
 
                     // RemoveSuffix(<none>)
                     let node = refs.ref_if(shared, create_tree_from_string(&data, 512));
-                    assert_eq!(CordRepBtree::remove_suffix(node, 0), node.as_rep());
+                    assert_eq!(
+                        CordRepBtree::remove_suffix(node, 0, &mut DeferredRelease::new()),
+                        node.as_rep()
+                    );
                     unref(node.as_rep());
                 }
 
@@ -717,7 +724,7 @@ fn remove_suffix() {
                     let mut refs = AutoUnref::new();
                     let flats = create_flats_from_string(&data, 512);
                     let node = refs.ref_if(shared, create_tree(&flats));
-                    let rep = refs.add(CordRepBtree::remove_suffix(node, n));
+                    let rep = refs.add(CordRepBtree::remove_suffix(node, n, &mut DeferredRelease::new()));
                     assert_eq!(cord_to_string(rep), &data[..data.len() - n]);
 
                     // Collect all flats.

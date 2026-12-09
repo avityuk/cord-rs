@@ -135,9 +135,11 @@ impl ReleaseEdges {
         if self.next == self.end {
             return None;
         }
-        // SAFETY: `begin() <= next < end <= tree.end()`, an edge whose
-        // reference this guard still owns (the constructors' contract).
-        let edge = unsafe { self.tree.edge(self.next) };
+        // SAFETY: `next < end <= capacity`, a slot whose reference this
+        // guard still owns (the constructors' contract). Read the slot
+        // directly: for a trim deferred by `remove_suffix` it lies past the
+        // node's (already shortened) `end()`.
+        let edge = unsafe { (*self.tree).edges[self.next] };
         self.next += 1;
         Some(edge)
     }
@@ -158,15 +160,112 @@ impl Drop for ReleaseEdges {
     }
 }
 
-/// Releases one reference on the wrapped rep when dropped. Armed around an
-/// operation that may unwind, and `mem::forget`-ed once it succeeds.
-struct UnrefOnDrop(*mut CordRep);
+/// A release [`CordRepBtree::remove_suffix`] defers to its caller.
+#[derive(Clone, Copy)]
+enum Deferred {
+    /// Releases one reference on a rep.
+    Rep(*mut CordRep),
+    /// Releases the references held in slots `[begin, end)` of `tree` (which
+    /// may lie past the node's current `end()`: the node was trimmed in
+    /// place), then frees the node itself if `delete_node`.
+    Edges { tree: *mut CordRepBtree, begin: usize, end: usize, delete_node: bool },
+}
 
-impl Drop for UnrefOnDrop {
+impl Deferred {
+    /// # Safety
+    ///
+    /// Consumes the references (and, for `delete_node`, the node) this item
+    /// owns, per its variant's description; at most once per item.
+    unsafe fn release(self) {
+        unsafe {
+            match self {
+                Deferred::Rep(rep) => unref(rep),
+                Deferred::Edges { tree, begin, end, delete_node } => {
+                    // If releasing an edge unwinds, `rest` releases the others.
+                    let mut rest = ReleaseEdges { tree, next: begin, end, delete_node };
+                    while let Some(edge) = rest.next_edge() {
+                        unref(edge);
+                    }
+                    drop(rest);
+                }
+            }
+        }
+    }
+}
+
+/// Upper bound on the releases one `remove_suffix` defers: at most one per
+/// tree level (extracting its front, or trimming it), plus one final rep.
+const MAX_DEFERRED: usize = MAX_DEPTH + 1;
+
+/// The releases [`CordRepBtree::remove_suffix`] defers until its caller has
+/// stored the shortened tree, performed when this is dropped.
+///
+/// Releasing a discarded edge may run a `from_owner` destructor, which may
+/// panic. Deferring every release until the result is owned again means
+/// such a panic neither leaks nor loses the retained tree, like
+/// `Vec::truncate` keeping its prefix when an element's `drop` panics. On
+/// such a panic the remaining releases still run (a second panic aborts, as
+/// for any panic during unwinding).
+pub(crate) struct DeferredRelease {
+    items: [core::mem::MaybeUninit<Deferred>; MAX_DEFERRED],
+    len: usize,
+    next: usize,
+}
+
+impl DeferredRelease {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self { items: [const { core::mem::MaybeUninit::uninit() }; MAX_DEFERRED], len: 0, next: 0 }
+    }
+
+    /// Takes ownership of `item`, to release it when `self` drops.
+    ///
+    /// # Safety
+    ///
+    /// `item` must own what it describes (see [`Deferred`]), and nothing
+    /// else may release or reuse those references until `self` drops.
+    #[inline]
+    unsafe fn push(&mut self, item: Deferred) {
+        debug_assert!(self.len < MAX_DEFERRED);
+        if let Some(slot) = self.items.get_mut(self.len) {
+            slot.write(item);
+            self.len += 1;
+        } else {
+            // Unreachable per `MAX_DEFERRED`; releasing at once is still
+            // sound, merely without the deferral's unwind guarantees.
+            unsafe { item.release() };
+        }
+    }
+
+    /// Performs the pending releases in order.
+    fn release_all(&mut self) {
+        while self.next < self.len {
+            // SAFETY: `items[..len]` are initialized, and each is taken once
+            // (`next` only grows).
+            let item = unsafe { self.items[self.next].assume_init() };
+            self.next += 1;
+            // If releasing `item` unwinds, `rest` performs the others.
+            let rest = ReleaseRest(self);
+            // SAFETY: `push`'s contract: `self` owns `item`.
+            unsafe { item.release() };
+            core::mem::forget(rest);
+        }
+    }
+}
+
+impl Drop for DeferredRelease {
+    #[inline]
     fn drop(&mut self) {
-        // SAFETY: the guard owns one reference on a live rep (its users'
-        // contract).
-        unsafe { unref(self.0) };
+        self.release_all();
+    }
+}
+
+/// Unwind guard for [`DeferredRelease::release_all`].
+struct ReleaseRest<'a>(&'a mut DeferredRelease);
+
+impl Drop for ReleaseRest<'_> {
+    fn drop(&mut self) {
+        self.0.release_all();
     }
 }
 
@@ -1163,31 +1262,6 @@ impl CordRepBtree {
         }
     }
 
-    /// Unrefs all edges in `[begin, end)` of `tree` (assumed likely one).
-    ///
-    /// # Safety
-    ///
-    /// `tree` must be a non-null pointer to a live, well-formed btree node,
-    /// with `[begin, end)` a sub-range of `tree`'s currently populated edges
-    /// (`tree.begin() <= begin <= end <= tree.end()`); each unreffed edge
-    /// must not be read again afterwards.
-    #[inline]
-    pub(crate) unsafe fn unref_edges(tree: *mut CordRepBtree, begin: usize, end: usize) {
-        unsafe {
-            for index in begin..end {
-                let edge = tree.edge(index);
-                if !edge.ref_dec() {
-                    core::hint::cold_path();
-                    // `tree` owns the references on edges `[begin, end)`,
-                    // consumed here; the node itself is not.
-                    let rest = ReleaseEdges { tree, next: index + 1, end, delete_node: false };
-                    super::destroy(edge);
-                    core::mem::forget(rest);
-                }
-            }
-        }
-    }
-
     /// Destroys `tree`, whose reference count reached zero.
     ///
     /// # Safety
@@ -1358,22 +1432,31 @@ impl CordRepBtree {
     /// # Safety
     ///
     /// `tree` must be a non-null pointer to a live, well-formed btree node
-    /// with `end <= tree.end()`; the caller donates its reference on `tree`,
-    /// which is consumed by this call (either reused in place or unreffed
-    /// after being copied).
-    unsafe fn consume_begin_to(tree: *mut CordRepBtree, end: usize, new_length: usize) -> *mut CordRepBtree {
+    /// with `begin() < end <= tree.end()`; the caller donates its reference
+    /// on `tree`, which is consumed by this call: reused in place, or
+    /// released (via `released`) after being copied. The discarded edges'
+    /// references are handed to `released` too, so this runs no destructor.
+    unsafe fn consume_begin_to(
+        tree: *mut CordRepBtree,
+        end: usize,
+        new_length: usize,
+        released: &mut DeferredRelease,
+    ) -> *mut CordRepBtree {
         unsafe {
             debug_assert!(end <= tree.end());
             if tree.as_rep().ref_is_one() {
-                Self::unref_edges(tree, end, tree.end());
+                let old_end = tree.end();
                 tree.set_end(end);
                 tree.set_length(new_length);
+                if end != old_end {
+                    // The slots `[end, old_end)` keep their (discarded) edges.
+                    released.push(Deferred::Edges { tree, begin: end, end: old_end, delete_node: false });
+                }
                 tree
             } else {
-                let old = tree;
-                let tree = Self::copy_begin_to(tree, end, new_length);
-                unref(old.as_rep());
-                tree
+                let copy = Self::copy_begin_to(tree, end, new_length);
+                released.push(Deferred::Rep(tree.as_rep()));
+                copy
             }
         }
     }
@@ -1384,28 +1467,22 @@ impl CordRepBtree {
     ///
     /// `tree` must be a non-null pointer to a live, well-formed, non-empty
     /// btree node; the caller donates its reference on `tree`, which is
-    /// consumed by this call. The returned edge carries its own, independent
-    /// reference (either `tree`'s former reference to it, reused in place,
-    /// or a freshly acquired one).
-    unsafe fn extract_front(tree: *mut CordRepBtree) -> *mut CordRep {
+    /// consumed by this call (released via `released`, so this runs no
+    /// destructor). The returned edge carries its own, independent
+    /// reference (either `tree`'s former reference to it, reused, or a
+    /// freshly acquired one).
+    unsafe fn extract_front(tree: *mut CordRepBtree, released: &mut DeferredRelease) -> *mut CordRep {
         unsafe {
             let front = tree.edge(tree.begin());
             if tree.as_rep().ref_is_one() {
-                // If releasing an edge unwinds, `front` (whose reference was
-                // to be handed to the caller) is released along with the rest.
-                let front_guard = UnrefOnDrop(front);
-                // SAFETY: `tree` is uniquely owned and consumed here; it owns
-                // the references on edges `[begin() + 1, end())`.
-                let mut rest =
-                    ReleaseEdges { tree, next: tree.begin() + 1, end: tree.end(), delete_node: true };
-                while let Some(edge) = rest.next_edge() {
-                    unref(edge);
-                }
-                drop(rest); // Deletes `tree`.
-                core::mem::forget(front_guard);
+                // `tree` is uniquely owned: its reference on `front` moves to
+                // the caller, the others are released along with the node.
+                let item =
+                    Deferred::Edges { tree, begin: tree.begin() + 1, end: tree.end(), delete_node: true };
+                released.push(item);
             } else {
                 ref_rep(front);
-                unref(tree.as_rep());
+                released.push(Deferred::Rep(tree.as_rep()));
             }
             front
         }
@@ -2191,7 +2268,16 @@ impl CordRepBtree {
     /// with `n <= tree.length()`; the caller donates its reference, consumed
     /// by this call and transferred to the returned rep (reused in place
     /// where possible).
-    pub(crate) unsafe fn remove_suffix(mut tree: *mut CordRepBtree, n: usize) -> *mut CordRep {
+    ///
+    /// Runs no destructor: every reference the result no longer needs is
+    /// handed to `released`, to be released once the caller has stored the
+    /// result (dropping `released` earlier is sound, merely less useful).
+    /// Until then, the result must not be mutated or released.
+    pub(crate) unsafe fn remove_suffix(
+        mut tree: *mut CordRepBtree,
+        n: usize,
+        released: &mut DeferredRelease,
+    ) -> *mut CordRep {
         unsafe {
             debug_assert!(n <= tree.length());
             let len = tree.length();
@@ -2201,7 +2287,7 @@ impl CordRepBtree {
             }
             if n >= len {
                 core::hint::cold_path();
-                unref(tree.as_rep());
+                released.push(Deferred::Rep(tree.as_rep()));
                 return core::ptr::null_mut();
             }
 
@@ -2212,7 +2298,7 @@ impl CordRepBtree {
             // Extract all top nodes which are reduced to size = 1.
             let mut pos = tree.index_of_length(length);
             while pos.index == tree.begin() {
-                let edge = Self::extract_front(tree);
+                let edge = Self::extract_front(tree, released);
                 is_mutable &= edge.ref_is_one();
                 if height == 0 {
                     return resize_edge(edge, length, is_mutable);
@@ -2227,7 +2313,7 @@ impl CordRepBtree {
             // - Set the length of down edges to the partial length in that edge.
             // - Repeat until the last edge is included in full.
             // - At the data edge level, resize and return the last data edge.
-            tree = Self::consume_begin_to(tree, pos.index + 1, length);
+            tree = Self::consume_begin_to(tree, pos.index + 1, length, released);
             let top = tree;
             let mut edge = tree.edge(pos.index);
             length = pos.n;
@@ -2246,14 +2332,14 @@ impl CordRepBtree {
                     // We can't remove suffixes in place down this edge: replace it
                     // with a prefix copy instead.
                     tree.set_edge_ptr(pos.index, Self::copy_prefix(as_btree(edge), length, false).edge);
-                    unref(edge);
+                    released.push(Deferred::Rep(edge));
                     return Self::assert_valid(top, true).as_rep();
                 }
 
                 // Move down one level, rinse, repeat.
                 tree = as_btree(edge);
                 pos = tree.index_of_length(length);
-                tree = Self::consume_begin_to(as_btree(edge), pos.index + 1, length);
+                tree = Self::consume_begin_to(as_btree(edge), pos.index + 1, length, released);
                 edge = tree.edge(pos.index);
                 length = pos.n;
             }
