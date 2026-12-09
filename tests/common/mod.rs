@@ -19,7 +19,7 @@ pub(crate) fn check(cord: &Cord, expected: &[u8]) {
     assert_eq!(cord.is_empty(), expected.is_empty());
     assert_eq!(cord.to_vec(), expected);
     assert!(cord == expected, "eq via CordLike");
-    let joined: Vec<u8> = cord.chunks().inspect(|c| assert!(!c.is_empty())).flatten().copied().collect();
+    let joined: Vec<u8> = cord.chunks().inspect(|c| assert_ne!(*c, [])).flatten().copied().collect();
     assert_eq!(joined, expected);
     let bytes: Vec<u8> = cord.bytes().collect();
     assert_eq!(bytes, expected);
