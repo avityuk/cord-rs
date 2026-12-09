@@ -67,6 +67,13 @@ impl Buf for Cursor<'_> {
 impl From<Bytes> for Cord {
     /// Shares the `Bytes` without copying if it is more than 511 bytes;
     /// copies it otherwise.
+    ///
+    /// Sharing wraps the `Bytes` rather than unwrapping anything, so a round
+    /// trip through [`Bytes::from`]`(Cord)` and back adds one layer of
+    /// wrapping each time. Dropping the result recurses once per layer and
+    /// can overflow the stack after thousands of round trips. If the same
+    /// data goes back and forth repeatedly, copy it once (for example with
+    /// [`Bytes::copy_from_slice`]) to reset the chain.
     #[inline]
     fn from(bytes: Bytes) -> Self {
         let capacity = bytes.len();
@@ -88,6 +95,13 @@ impl AsRef<[u8]> for FlatCord {
 impl From<Cord> for Bytes {
     /// Converts without copying if the cord's bytes are contiguous (and not
     /// inline); copies otherwise.
+    ///
+    /// The zero-copy case wraps the whole cord as the `Bytes` owner, even
+    /// if the cord itself came from a `Bytes`, so a round trip through
+    /// [`Cord::from`]`(Bytes)` and back adds one layer of wrapping each
+    /// time. Dropping the result recurses once per layer and can overflow
+    /// the stack after thousands of round trips. If the same data goes back
+    /// and forth repeatedly, copy it once to reset the chain.
     fn from(cord: Cord) -> Self {
         match cord.as_contiguous() {
             Some(flat) if flat.len() <= MAX_INLINE || !cord.is_tree() => Bytes::copy_from_slice(flat),
