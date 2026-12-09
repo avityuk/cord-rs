@@ -331,7 +331,9 @@ The core is a reference-counted tree in the abseil tradition and uses
   several cords sharing structure, against `Vec<u8>` oracles, validating the
   tree after every step. It is a [bolero] harness: `cargo test` runs it on
   random inputs, and CI also runs it under a coverage-guided fuzzer
-  (libFuzzer with AddressSanitizer).
+  (libFuzzer with AddressSanitizer). Two more harnesses do the same for
+  `Cursor` (reads and seeks) and `CordBuffer` (writes, capacities, append
+  buffers and `CordWriter`).
 - The test suite runs under [Miri] with strict provenance and under
   AddressSanitizer / ThreadSanitizer; both are required CI jobs.
 - 64-bit and 32-bit targets, little and big endian, are supported (CI covers
@@ -349,7 +351,7 @@ a 32-bit compile of the crate and tests; and a bare-metal `no_std` check on
 installed — `rustup target add aarch64-unknown-none`);
 `scripts/miri.sh` and `scripts/sanitize.sh` are the required pre-push
 soundness checks (nightly — a development-only requirement); `scripts/fuzz.sh`
-fuzzes the model test; `cargo bench`
+fuzzes the model test (or another harness); `cargo bench`
 runs the Criterion benchmarks.
 
 ## Minimum supported Rust version
