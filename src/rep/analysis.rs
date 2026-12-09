@@ -22,6 +22,9 @@ struct Analysis {
     // available under `alloc`) is a fine trade for the simplicity of an
     // address key over a raw-pointer `Ord` impl.
     counted: BTreeSet<usize>,
+    /// Number of nodes visited, for tests to check the traversal's cost.
+    #[cfg(test)]
+    visits: usize,
 }
 
 /// A rep handle carrying the cumulative inverse refcount weight ("fair
@@ -52,17 +55,31 @@ impl<'a> Node<'a> {
 }
 
 impl Analysis {
+    /// Accounts `size` bytes for `node`. Returns whether `node`'s children
+    /// still need to be visited: always, except in `TotalMorePrecise` mode
+    /// for a node already counted, whose whole subtree was counted along
+    /// with it. Skipping it keeps the number of visits linear in the number
+    /// of distinct nodes (each node has a bounded number of edges), and each
+    /// visit costs one `BTreeSet` insertion, so `O(n log n)` time overall;
+    /// without that, a cord sharing subtrees (e.g. one repeatedly appended
+    /// to itself) took time exponential in its depth.
     #[expect(clippy::cast_precision_loss, reason = "fair share accounting is an approximation by design")]
-    fn add(&mut self, size: usize, node: Node<'_>) {
+    fn add(&mut self, size: usize, node: Node<'_>) -> bool {
+        #[cfg(test)]
+        {
+            self.visits += 1;
+        }
         match self.mode {
             Mode::Total => self.total += size as f64,
             Mode::FairShare => self.total += size as f64 * node.fraction,
             Mode::TotalMorePrecise => {
-                if self.counted.insert(node.rep.as_ptr().addr()) {
-                    self.total += size as f64;
+                if !self.counted.insert(node.rep.as_ptr().addr()) {
+                    return false;
                 }
+                self.total += size as f64;
             }
         }
+        true
     }
 
     /// External reps are assumed heap allocated at their exact size.
@@ -72,7 +89,9 @@ impl Analysis {
     fn analyze_data_edge(&mut self, mut node: Node<'_>) {
         debug_assert!(node.rep.is_data_edge());
         if let RepView::Substring { child, .. } = node.rep.view() {
-            self.add(core::mem::size_of::<CordRepSubstring>(), node);
+            if !self.add(core::mem::size_of::<CordRepSubstring>(), node) {
+                return;
+            }
             node = node.child(self.mode, child);
         }
         let size = match node.rep.view() {
@@ -80,12 +99,14 @@ impl Analysis {
             RepView::External(ext) => ext.allocated_size(),
             _ => unreachable!("cord-rs: data edge must resolve to a flat or external node"),
         };
-        self.add(size, node);
+        let _ = self.add(size, node);
     }
 
     /// Requires `node.rep.is_btree()`.
     fn analyze_btree(&mut self, node: Node<'_>) {
-        self.add(core::mem::size_of::<super::btree::CordRepBtree>(), node);
+        if !self.add(core::mem::size_of::<super::btree::CordRepBtree>(), node) {
+            return;
+        }
         let RepView::Btree(tree) = node.rep.view() else {
             unreachable!("cord-rs: analyze_btree requires a btree node")
         };
@@ -110,7 +131,17 @@ impl Analysis {
         reason = "the total is a non-negative approximation of a byte count"
     )]
     fn run(mode: Mode, rep: RepRef<'_>) -> usize {
-        let mut analysis = Analysis { mode, total: 0.0, counted: BTreeSet::new() };
+        Self::analyze(mode, rep).total as usize
+    }
+
+    fn analyze(mode: Mode, rep: RepRef<'_>) -> Self {
+        let mut analysis = Analysis {
+            mode,
+            total: 0.0,
+            counted: BTreeSet::new(),
+            #[cfg(test)]
+            visits: 0,
+        };
         let node = Node::new(mode, rep, 1.0);
         if rep.is_data_edge() {
             analysis.analyze_data_edge(node);
@@ -118,7 +149,7 @@ impl Analysis {
             debug_assert!(rep.is_btree());
             analysis.analyze_btree(node);
         }
-        analysis.total as usize
+        analysis
     }
 }
 
@@ -158,4 +189,27 @@ pub(crate) unsafe fn estimated_fair_share_memory_usage(rep: *const CordRep) -> u
     // SAFETY: see `estimated_memory_usage`.
     let rep = unsafe { RepRef::from_raw(rep.cast_mut()) };
     Analysis::run(Mode::FairShare, rep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Analysis, Mode};
+    use crate::Cord;
+
+    #[test]
+    fn total_more_precise_visits_each_shared_node_once() {
+        // GitHub issue #5: shared subtrees were re-walked from every parent,
+        // so `d` self-appends cost ~2^d visits instead of ~d.
+        let doublings: usize = if cfg!(miri) { 10 } else { 20 };
+        let mut cord = Cord::from(&[b'x'; 16][..]);
+        for _ in 0..doublings {
+            let copy = cord.clone();
+            cord.append(copy);
+        }
+        let rep = cord.tree_ref().expect("a 16-byte cord is a tree");
+        let analysis = Analysis::analyze(Mode::TotalMorePrecise, rep);
+        // A handful of nodes per doubling (each self-append adds at most a
+        // root and a merged node above the shared halves).
+        assert!(analysis.visits <= 4 * doublings + 4, "{} visits", analysis.visits);
+    }
 }
