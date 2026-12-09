@@ -117,7 +117,7 @@ const _: () = assert!(core::mem::size_of::<Cord>() == 16);
 /// Creates a new flat or btree out of `data`. Requires non-empty data.
 #[inline]
 fn new_tree(data: &[u8], alloc_hint: usize) -> OwnedRep {
-    debug_assert!(!data.is_empty());
+    debug_assert_ne!(data, []);
     // SAFETY: `data` is non-empty (checked above), so both `flat::create`
     // calls (whole-`data` or the `MAX_FLAT_LENGTH`-sized first chunk) get a
     // non-empty slice, and `append_data` gets the (possibly empty)
@@ -532,7 +532,7 @@ impl Cord {
     /// `0 < src.len() <= MAX_FLAT_LENGTH` must hold (`flat::create`'s own
     /// precondition on the else branch).
     pub(crate) unsafe fn append_precise(&mut self, src: &[u8]) {
-        debug_assert!(!src.is_empty());
+        debug_assert_ne!(src, []);
         debug_assert!(src.len() <= MAX_FLAT_LENGTH);
         if self.remaining_inline_capacity() >= src.len() {
             self.data.push_back_inline(src);
@@ -549,7 +549,7 @@ impl Cord {
     ///
     /// Same contract as [`append_precise`](Self::append_precise).
     unsafe fn prepend_precise(&mut self, src: &[u8]) {
-        debug_assert!(!src.is_empty());
+        debug_assert_ne!(src, []);
         debug_assert!(src.len() <= MAX_FLAT_LENGTH);
         if self.remaining_inline_capacity() >= src.len() {
             self.data.push_front_inline(src);
@@ -1789,12 +1789,12 @@ impl Cord {
 /// positioned at the match. Requires a non-empty needle no longer than the
 /// remaining haystack.
 fn find_impl(it: &mut Cursor<'_>, needle: &[u8]) -> bool {
-    debug_assert!(!needle.is_empty());
+    debug_assert_ne!(needle, []);
     debug_assert!(it.remaining() >= needle.len());
     let finder = memchr::memmem::Finder::new(needle);
     while it.remaining() >= needle.len() {
         let haystack_chunk = it.chunk();
-        debug_assert!(!haystack_chunk.is_empty());
+        debug_assert_ne!(haystack_chunk, []);
 
         // Search complete in-chunk matches with memmem. If none exists,
         // only the final `needle.len() - 1` positions can start a match that

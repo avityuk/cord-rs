@@ -1631,7 +1631,7 @@ impl CordRepBtree {
         extra: usize,
     ) -> &[u8] {
         unsafe {
-            debug_assert!(!data.is_empty());
+            debug_assert_ne!(data, []);
             debug_assert!(this.size() < this.capacity());
             if IS_BACK {
                 Self::align_begin(this);
