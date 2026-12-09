@@ -97,14 +97,16 @@ pub(crate) struct Position {
     pub(crate) n: usize,
 }
 
-/// Releases edges `[next, end)` of `tree`, then (if `delete_node`) frees the
-/// node itself, when dropped. Release loops drive it with
-/// [`next_edge`](Self::next_edge), so normally nothing is left to release by
-/// the time it drops; but if releasing an edge unwinds (a `from_owner`
-/// destructor may panic), dropping it releases the edges that loop had not
-/// reached yet and frees the node, so that panic does not leak the rest of
-/// the tree. (A second panic while doing so aborts, as for any panic during
-/// unwinding.)
+/// Unwind guard for the btree release loops: when dropped, releases edges
+/// `[next, end)` of `tree`, then (if `delete_node`) frees the node itself.
+/// A loop arms one just before destroying an edge whose reference count
+/// reached zero, and `mem::forget`s it once that returns; if destroying the
+/// edge unwinds instead (a `from_owner` destructor may panic), the guard
+/// releases the edges the loop had not reached yet and frees the node, so
+/// the panic does not leak the rest of the tree, as `Vec` keeps dropping
+/// its remaining elements. (A second panic while doing so aborts, as for
+/// any panic during unwinding.) Armed only on that path, which frees memory
+/// anyway, so the loops stay as cheap as before when edges are shared.
 struct ReleaseEdges {
     tree: *mut CordRepBtree,
     next: usize,
@@ -113,18 +115,18 @@ struct ReleaseEdges {
 }
 
 impl ReleaseEdges {
-    /// Releases all of `tree`'s edges, then frees `tree`.
+    /// Guards the edges after `index` (up to `end`) and the node `tree`
+    /// itself, while the edge at `index` is being destroyed.
     ///
     /// # Safety
     ///
     /// `tree` must be a non-null pointer to a live, well-formed btree node
-    /// whose reference count has reached zero, owned by the caller; it and
-    /// its edges' references are consumed.
+    /// whose reference count has reached zero, being destroyed by the
+    /// caller, with `index < end <= tree.end()`, and edges `(index, end)`
+    /// not yet released: if the guard drops, it consumes them and the node.
     #[inline]
-    unsafe fn all(tree: *mut CordRepBtree) -> Self {
-        // SAFETY: `tree` is live per this fn's contract.
-        let (next, end) = unsafe { (tree.begin(), tree.end()) };
-        Self { tree, next, end, delete_node: true }
+    unsafe fn after(tree: *mut CordRepBtree, index: usize, end: usize) -> Self {
+        Self { tree, next: index + 1, end, delete_node: true }
     }
 
     /// Hands the next edge's reference to the caller, if any edge is left.
@@ -1172,13 +1174,15 @@ impl CordRepBtree {
     #[inline]
     pub(crate) unsafe fn unref_edges(tree: *mut CordRepBtree, begin: usize, end: usize) {
         unsafe {
-            debug_assert!(tree.begin() <= begin && begin <= end && end <= tree.end());
-            // `tree` owns the references on edges `[begin, end)`, consumed here.
-            let mut edges = ReleaseEdges { tree, next: begin, end, delete_node: false };
-            while let Some(edge) = edges.next_edge() {
+            for index in begin..end {
+                let edge = tree.edge(index);
                 if !edge.ref_dec() {
                     core::hint::cold_path();
+                    // `tree` owns the references on edges `[begin, end)`,
+                    // consumed here; the node itself is not.
+                    let rest = ReleaseEdges { tree, next: index + 1, end, delete_node: false };
                     super::destroy(edge);
+                    core::mem::forget(rest);
                 }
             }
         }
@@ -1197,13 +1201,16 @@ impl CordRepBtree {
         unsafe {
             match tree.height() {
                 0 => {
-                    let mut edges = ReleaseEdges::all(tree);
-                    while let Some(edge) = edges.next_edge() {
+                    let end = tree.end();
+                    for index in tree.begin()..end {
+                        let edge = tree.edge(index);
                         if !edge.ref_dec() {
+                            let rest = ReleaseEdges::after(tree, index, end);
                             super::destroy(edge);
+                            core::mem::forget(rest);
                         }
                     }
-                    // Dropping `edges` deletes `tree`.
+                    Self::delete(tree);
                 }
                 1 => Self::destroy_tree::<1>(tree),
                 _ => Self::destroy_tree::<2>(tree),
@@ -1225,25 +1232,32 @@ impl CordRepBtree {
     /// `SIZE == 1` iff `tree.height() == 1`.
     unsafe fn destroy_tree<const SIZE: usize>(tree: *mut CordRepBtree) {
         unsafe {
-            let mut nodes = ReleaseEdges::all(tree);
-            while let Some(node) = nodes.next_edge() {
+            let tree_end = tree.end();
+            for tree_index in tree.begin()..tree_end {
+                let node = tree.edge(tree_index);
                 if node.ref_dec() {
                     continue;
                 }
-                let mut edges = ReleaseEdges::all(as_btree(node));
-                while let Some(edge) = edges.next_edge() {
+                let tree_rest = ReleaseEdges::after(tree, tree_index, tree_end);
+                let node = as_btree(node);
+                let end = node.end();
+                for index in node.begin()..end {
+                    let edge = node.edge(index);
                     if edge.ref_dec() {
                         continue;
                     }
+                    let rest = ReleaseEdges::after(node, index, end);
                     if SIZE == 1 {
                         super::destroy(edge);
                     } else {
                         Self::destroy(as_btree(edge));
                     }
+                    core::mem::forget(rest);
                 }
-                // Dropping `edges` deletes `node`.
+                Self::delete(node);
+                core::mem::forget(tree_rest);
             }
-            // Dropping `nodes` deletes `tree`.
+            Self::delete(tree);
         }
     }
 

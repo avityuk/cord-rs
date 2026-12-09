@@ -1114,17 +1114,18 @@ impl Cord {
             return;
         }
         if tree.is_btree() {
+            let raw = tree.as_ptr();
             // SAFETY: `sub_tree` borrows the live tree and returns a fresh
             // reference covering the requested suffix.
-            let sub = unsafe {
-                OwnedRep::from_raw(CordRepBtree::sub_tree(as_btree(tree.as_ptr()), n, tree.len() - n))
-            };
+            let sub = unsafe { OwnedRep::from_raw(CordRepBtree::sub_tree(as_btree(raw), n, tree.len() - n)) };
             // Install the suffix before releasing the old tree: dropping the
             // discarded prefix may run a `from_owner` destructor, which may
             // panic, and `self` must not point at the old tree by then.
-            let old = self.data.take_tree();
+            // `set_tree` overwrites `self`'s reference on `raw` without
+            // releasing it, so that reference is released here instead.
             self.data.set_tree(sub);
-            drop(old);
+            // SAFETY: releases the reference `self` held on the old tree.
+            unsafe { unref(raw) };
             return;
         }
         let tree_len = tree.len();
