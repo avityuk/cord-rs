@@ -165,9 +165,13 @@ impl<'a> CordRepBtreeReader<'a> {
         // `self.navigator.current()`/`.skip()` and `edge_data` on a
         // non-null result are sound.
         unsafe {
+            if self.remaining == 0 {
+                return &[];
+            }
             // We are positioned on the last consumed edge, so skip it too.
+            // Saturating: a sum past `usize::MAX` is past the end anyway.
             let edge_length = self.navigator.current().length();
-            let pos = self.navigator.skip(skip + edge_length);
+            let pos = self.navigator.skip(skip.saturating_add(edge_length));
             let Some(edge) = pos.edge else {
                 core::hint::cold_path();
                 self.remaining = 0;
@@ -226,6 +230,11 @@ impl<'a> CordRepBtreeReader<'a> {
         // fresh reference (`CordRepBtreeNavigator::read`'s own contract),
         // adopted here into the returned `OwnedRep`.
         unsafe {
+            // At EOF there is no next edge to start from: `n` exceeds the
+            // remaining data (and an empty read yields no tree either).
+            if chunk_size == 0 && self.remaining == 0 {
+                return (&[], None);
+            }
             debug_assert!(chunk_size <= self.navigator.current().length());
 
             // Start inside the last returned edge, or at the next edge.

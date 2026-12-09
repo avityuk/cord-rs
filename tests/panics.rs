@@ -135,3 +135,146 @@ fn make_substring_in_range_sanity() {
     let sub = internal::make_substring(&c, 1, c.len() - 1);
     assert_eq!(sub, "onger than 15 bytes");
 }
+
+/// Length overflow (GitHub issue #3): structural sharing makes a cord's
+/// length independent of the memory behind it, so on 32-bit targets a few
+/// doublings of one shared 1 MiB buffer reach `usize::MAX`. Every way of
+/// growing such a cord must panic instead of wrapping node lengths around
+/// (which in release builds broke the tree's length invariants: UB). Not
+/// reachable on 64-bit targets without gigabytes of real backing memory.
+#[cfg(target_pointer_width = "32")]
+mod length_overflow {
+    use cord_rs::{Cord, CordBuffer};
+
+    /// A cord of length `usize::MAX - 5`, sharing a single 1 MiB buffer.
+    fn nearly_full() -> Cord {
+        let mut cord = Cord::from(vec![b'x'; 1 << 20]);
+        while cord.len() <= usize::MAX / 2 {
+            let copy = cord.clone();
+            cord.append(copy);
+        }
+        let rest = usize::MAX - 5 - cord.len();
+        let tail = cord.slice(..rest);
+        cord.append(tail);
+        assert_eq!(cord.len(), usize::MAX - 5);
+        cord
+    }
+
+    /// Asserts that `grow` panics with the length-overflow message, leaving
+    /// the cord's length unchanged.
+    fn assert_overflows(grow: impl FnOnce(&mut Cord)) {
+        let mut cord = nearly_full();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| grow(&mut cord)));
+        let payload = result.expect_err("growing past usize::MAX must panic");
+        let message = payload.downcast_ref::<&str>().copied().unwrap_or_default();
+        assert_eq!(message, "Cord length overflow");
+        assert_eq!(cord.len(), usize::MAX - 5);
+    }
+
+    #[test]
+    fn appending_or_prepending_past_usize_max_panics() {
+        let mut cord = nearly_full();
+        cord.append(b"12345");
+        assert_eq!(cord.len(), usize::MAX);
+
+        assert_overflows(|c| c.append(b"123456"));
+        assert_overflows(|c| c.prepend(b"123456"));
+        assert_overflows(|c| c.append(vec![b'v'; 4096]));
+        assert_overflows(|c| c.prepend(vec![b'v'; 4096]));
+        assert_overflows(|c| c.append(Cord::from_owner(vec![b'o'; 4096])));
+        assert_overflows(|c| {
+            let mut buffer = CordBuffer::with_capacity(4096);
+            buffer.put_slice(&vec![b'b'; buffer.capacity()]);
+            c.append(buffer);
+        });
+        assert_overflows(|c| {
+            let mut buffer = CordBuffer::with_capacity(8);
+            buffer.put_slice(b"12345678");
+            c.prepend(buffer);
+        });
+        assert_overflows(|c| {
+            use std::fmt::Write as _;
+            let _ = c.write_str("123456");
+        });
+        #[cfg(feature = "std")]
+        assert_overflows(|c| {
+            use std::io::Write as _;
+            let _ = c.write_all(b"123456");
+        });
+        assert_overflows(|c| c.extend(*b"123456"));
+        assert_overflows(|c| c.append(Cord::from("123456")));
+        assert_overflows(|c| {
+            let copy = c.clone();
+            c.append(&copy);
+        });
+    }
+
+    /// An owner whose destructor panics.
+    struct PanicOnDrop(Vec<u8>);
+
+    impl AsRef<[u8]> for PanicOnDrop {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("owner drop");
+        }
+    }
+
+    /// Runs `grow` on a nearly full cord and returns its panic message.
+    fn panic_message(cord: &mut Cord, grow: impl FnOnce(&mut Cord)) -> String {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| grow(cord)));
+        let payload = result.expect_err("must panic");
+        payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn rejected_input_with_a_panicking_owner_does_not_abort() {
+        // The overflow check used to panic while still holding the rejected
+        // input, so its owner's panicking destructor ran during that unwind
+        // and aborted the process. The input is now released first, and its
+        // owner's panic propagates on its own.
+        for append in [true, false] {
+            let mut cord = nearly_full();
+            let message = panic_message(&mut cord, |c| {
+                let src = Cord::from_owner(PanicOnDrop(vec![b'o'; 4096]));
+                if append { c.append(src) } else { c.prepend(src) }
+            });
+            assert_eq!(message, "owner drop");
+            assert_eq!(cord.len(), usize::MAX - 5);
+
+            // Large owners are adopted as a rep; small ones (at most
+            // `MAX_BYTES_TO_COPY`) are copied while the owner is still live.
+            #[cfg(feature = "bytes")]
+            for size in [4096, 64] {
+                let message = panic_message(&mut cord, |c| {
+                    let src = bytes::Bytes::from_owner(PanicOnDrop(vec![b'b'; size]));
+                    if append { c.append(src) } else { c.prepend(src) }
+                });
+                assert_eq!(message, "owner drop", "size {size}");
+                assert_eq!(cord.len(), usize::MAX - 5);
+            }
+        }
+    }
+
+    #[test]
+    fn extend_with_a_panicking_iterator_near_usize_max_does_not_abort() {
+        // `Extend<u8>` flushes its buffered bytes when the iterator panics.
+        // Flushing more than fits used to panic again (overflow) during that
+        // unwind, aborting the process. Now the bytes that fit are kept and
+        // the iterator's panic propagates.
+        let mut cord = nearly_full();
+        let message = panic_message(&mut cord, |c| {
+            c.extend((0..10u8).map(|i| if i == 9 { panic!("iterator panic") } else { i }));
+        });
+        assert_eq!(message, "iterator panic");
+        assert_eq!(cord.len(), usize::MAX);
+    }
+}

@@ -12,7 +12,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::btree::{BtreePtr, CordRepBtree, ExtractResult, MAX_CAPACITY, MAX_HEIGHT, as_btree};
+use super::btree::{
+    BtreePtr, CordRepBtree, DeferredRelease, ExtractResult, MAX_CAPACITY, MAX_HEIGHT, as_btree,
+};
 use super::test_util::*;
 use super::{
     BTREE, CordRep, CordRepSubstring, FLAT, RepPtr, SUBSTRING, edge_data, flat, is_data_edge, ref_rep, unref,
@@ -698,11 +700,16 @@ fn remove_suffix() {
                     // RemoveSuffix(<all>)
                     let mut refs = AutoUnref::new();
                     let node = refs.ref_if(shared, create_tree_from_string(&data, 512));
-                    assert!(CordRepBtree::remove_suffix(node, data.len()).is_null());
+                    assert!(
+                        CordRepBtree::remove_suffix(node, data.len(), &mut DeferredRelease::new()).is_null()
+                    );
 
                     // RemoveSuffix(<none>)
                     let node = refs.ref_if(shared, create_tree_from_string(&data, 512));
-                    assert_eq!(CordRepBtree::remove_suffix(node, 0), node.as_rep());
+                    assert_eq!(
+                        CordRepBtree::remove_suffix(node, 0, &mut DeferredRelease::new()),
+                        node.as_rep()
+                    );
                     unref(node.as_rep());
                 }
 
@@ -717,7 +724,7 @@ fn remove_suffix() {
                     let mut refs = AutoUnref::new();
                     let flats = create_flats_from_string(&data, 512);
                     let node = refs.ref_if(shared, create_tree(&flats));
-                    let rep = refs.add(CordRepBtree::remove_suffix(node, n));
+                    let rep = refs.add(CordRepBtree::remove_suffix(node, n, &mut DeferredRelease::new()));
                     assert_eq!(cord_to_string(rep), &data[..data.len() - n]);
 
                     // Collect all flats.
@@ -1566,6 +1573,32 @@ fn extract_append_buffer_not_flat() {
         let leaf = create_tree(&[flats[0], substr]);
         assert!(eq_extract_result(extract_last(leaf, 1), leaf.as_rep(), core::ptr::null_mut()));
         unref(leaf.as_rep());
+    }
+}
+
+#[test]
+fn extract_append_buffer_collapses_through_shared_left_edge() {
+    // GitHub issue #1: after removing the right-most flat and its emptied
+    // leaf, the root collapses to its left edge; when that edge is a shared
+    // size-1 node, it must be released, not deleted.
+    unsafe {
+        let f = make_flat(b"Abc");
+        let flats = create_flats_from_string(b"defghi", 3);
+        let leaf1 = CordRepBtree::create(flats[0]);
+        let leaf2 = CordRepBtree::create(f);
+        let node = CordRepBtree::new_pair(leaf1, leaf2);
+        unref(flats[1]);
+        ref_rep(leaf1.as_rep());
+        assert!(eq_extract_result(extract_last(node, 1), flats[0], f));
+        // The extraction holds its own reference on `flats[0]`, the second
+        // owner still holds `leaf1` (and through it, `flats[0]`).
+        assert!(leaf1.as_rep().ref_is_one());
+        assert!(!flats[0].ref_is_one());
+        assert_eq!(edges_of(leaf1), vec![flats[0]]);
+        unref(flats[0]);
+        unref(f);
+        assert!(flats[0].ref_is_one());
+        unref(leaf1.as_rep());
     }
 }
 

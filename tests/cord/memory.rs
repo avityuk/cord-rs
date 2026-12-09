@@ -288,3 +288,22 @@ fn total_memory_usage_saturates_instead_of_overflowing() {
     assert_eq!(cord.estimated_memory_usage(TOTAL), usize::MAX);
     assert!(cord.estimated_memory_usage(TOTAL_MORE_PRECISE) < 2 << 20);
 }
+
+#[test]
+fn total_more_precise_is_fast_on_self_appended_cords() {
+    // GitHub issue #5: `TotalMorePrecise` re-walked shared subtrees, taking
+    // time exponential in the number of self-appends (2^24 paths here).
+    // Stay below the depth at which appending rebuilds (flattens) the tree.
+    let doublings = if cfg!(miri) { 10 } else { 24 };
+    let mut cord = make_cord(16, b'x');
+    for _ in 0..doublings {
+        let copy = cord.clone();
+        cord.append(copy);
+    }
+    assert_eq!(cord.len(), 16 << doublings);
+    let precise = cord.estimated_memory_usage(TOTAL_MORE_PRECISE);
+    // One flat plus a few nodes per level: tiny, however long the cord.
+    assert!(precise < 4096, "{precise}");
+    let single = make_cord(16, b'x').estimated_memory_usage(TOTAL_MORE_PRECISE);
+    assert!(precise > single);
+}

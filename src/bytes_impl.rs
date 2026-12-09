@@ -198,11 +198,14 @@ impl Drop for CordWriter<'_> {
 // SAFETY: `chunk_mut` returns the buffer's spare capacity and `advance_mut`
 // only marks bytes within that capacity as initialized.
 unsafe impl BufMut for CordWriter<'_> {
+    /// The bytes the cord can still grow by: `usize::MAX` minus the cord's
+    /// length and the buffered bytes. `chunk_mut`, `advance_mut` and
+    /// `put_slice` all stay within it, so a flush never overflows.
     #[inline]
     fn remaining_mut(&self) -> usize {
         usize::MAX
-            - self.cord.as_deref().map_or(0, Cord::len)
-            - self.buffer.as_ref().map_or(0, CordBuffer::len)
+            .saturating_sub(self.cord.as_deref().map_or(0, Cord::len))
+            .saturating_sub(self.buffer.as_ref().map_or(0, CordBuffer::len))
     }
 
     /// # Safety
@@ -212,25 +215,55 @@ unsafe impl BufMut for CordWriter<'_> {
     /// returned by [`chunk_mut`](bytes::BufMut::chunk_mut).
     #[inline]
     unsafe fn advance_mut(&mut self, cnt: usize) {
+        // A no-op, as for every standard `BufMut`, even when no buffer is
+        // active (a fresh writer, or after a flush).
+        if cnt == 0 {
+            return;
+        }
+        let remaining = self.remaining_mut();
         let buffer = self.buffer.as_mut().expect("advance_mut without a preceding chunk_mut");
-        let new_len = buffer.len() + cnt;
+        assert!(cnt <= buffer.available(), "CordWriter::advance_mut: {cnt} bytes exceed the chunk capacity");
+        // `chunk_mut` never exposes more than this, so `flush` cannot overflow.
         assert!(
-            new_len <= buffer.capacity(),
-            "CordWriter::advance_mut: {cnt} bytes exceed the chunk capacity"
+            cnt <= remaining,
+            "CordWriter::advance_mut: {cnt} bytes exceed remaining_mut() of {remaining}"
         );
-        // SAFETY: the caller guarantees the bytes were initialized.
-        unsafe { buffer.set_len(new_len) };
+        // SAFETY: the caller guarantees the bytes were initialized, and
+        // `cnt <= available()` keeps the new length within the capacity.
+        unsafe { buffer.set_len(buffer.len() + cnt) };
         if buffer.available() == 0 {
             self.flush();
         }
     }
 
+    /// The buffer's spare capacity, capped at `remaining_mut()` (and empty
+    /// once that is zero), as `BufMut` requires.
     #[inline]
     fn chunk_mut(&mut self) -> &mut UninitSlice {
-        UninitSlice::uninit(self.buffer_mut().spare_capacity_mut())
+        let remaining = self.remaining_mut();
+        if remaining == 0 {
+            return UninitSlice::uninit(&mut []);
+        }
+        let spare = self.buffer_mut().spare_capacity_mut();
+        let len = spare.len().min(remaining);
+        UninitSlice::uninit(&mut spare[..len])
     }
 
+    /// # Panics
+    ///
+    /// Like every `BufMut`, if `src` is longer than `remaining_mut()`:
+    /// checked before anything is buffered, so the cord is left unchanged.
     fn put_slice(&mut self, src: &[u8]) {
+        // Don't take (and later flush back) an append buffer for nothing.
+        if src.is_empty() {
+            return;
+        }
+        let remaining = self.remaining_mut();
+        assert!(
+            src.len() <= remaining,
+            "CordWriter::put_slice: {} bytes exceed remaining_mut() of {remaining}",
+            src.len()
+        );
         let buffer = self.buffer_mut();
         if src.len() <= buffer.available() {
             buffer.put_slice(src);

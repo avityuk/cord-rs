@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use crate::buffer::{ConsumedBuffer, CordBuffer};
 use crate::inline_data::{InlineData, Repr};
 use crate::iter::{Bytes, Chunks, Cursor, ForwardChunks};
-use crate::rep::btree::{BtreePtr, CordRepBtree, as_btree};
+use crate::rep::btree::{BtreePtr, CordRepBtree, DeferredRelease, as_btree};
 use crate::rep::external::{CordRepExternal, GlobalBytes, StableBytes};
 use crate::rep::flat::{self, MAX_FLAT_LENGTH};
 use crate::rep::{
@@ -264,6 +264,35 @@ fn length_overflow() -> ! {
     panic!("Cord length overflow")
 }
 
+impl Cord {
+    /// Panics (via [`length_overflow`]) unless `self.len() + added` fits in a
+    /// `usize`. Every path that grows a cord goes through one of
+    /// `append_slice`, `prepend_slice`, `append_tree` or `prepend_tree`,
+    /// which call this before touching the representation: node lengths are
+    /// summed unchecked below this layer, and structural sharing makes a
+    /// cord's length reachable near `usize::MAX` without that much memory.
+    #[inline]
+    fn check_length(&self, added: usize) {
+        if added > usize::MAX - self.len() {
+            length_overflow();
+        }
+    }
+
+    /// [`check_length`](Self::check_length) for an owned `input` of length
+    /// `added`, returned back unless it overflows. On overflow `input` is
+    /// dropped *before* panicking: its owner's destructor may itself panic
+    /// (`from_owner`), which during the overflow panic's unwind would abort
+    /// the process; this way such a panic propagates on its own instead.
+    #[inline]
+    fn check_length_of<T>(&self, added: usize, input: T) -> T {
+        if added > usize::MAX - self.len() {
+            drop(input);
+            length_overflow();
+        }
+        input
+    }
+}
+
 // --- Internal representation helpers --------------------------------------
 
 impl Cord {
@@ -351,6 +380,7 @@ impl Cord {
     /// existing representation, adopting `tree`'s reference.
     fn append_tree(&mut self, tree: OwnedRep) {
         debug_assert!(tree.len() != 0);
+        let tree = self.check_length_of(tree.len(), tree);
         if self.is_tree() {
             let cur = self.data.take_tree().expect("is_tree() checked above");
             // SAFETY: `append`'s raw result carries the reference that
@@ -382,6 +412,7 @@ impl Cord {
     /// existing representation, adopting `tree`'s reference.
     fn prepend_tree(&mut self, tree: OwnedRep) {
         debug_assert!(tree.len() != 0);
+        let tree = self.check_length_of(tree.len(), tree);
         if self.is_tree() {
             let cur = self.data.take_tree().expect("is_tree() checked above");
             // SAFETY: see `append_tree`.
@@ -411,6 +442,7 @@ impl Cord {
         if src.is_empty() {
             return;
         }
+        self.check_length(src.len());
         let owned_cur: OwnedRep;
         if let Some(mut unique) = self.data.tree_unique() {
             let appended = prepare_append_region(&mut unique, src);
@@ -469,6 +501,7 @@ impl Cord {
         if src.is_empty() {
             return;
         }
+        self.check_length(src.len());
         if !self.is_tree() {
             let cur_size = self.data.inline_size();
             if cur_size + src.len() <= MAX_INLINE {
@@ -539,9 +572,7 @@ impl Cord {
         if src.is_empty() {
             return;
         }
-        if src.len() > usize::MAX - self.len() {
-            length_overflow();
-        }
+        self.check_length(src.len());
         if self.is_empty() {
             // The destination is empty: take the tree or copy inline data.
             match src.tree_ref() {
@@ -575,13 +606,11 @@ impl Cord {
     }
 
     /// Appends another cord (owned), stealing its tree.
-    pub(crate) fn append_owned_cord(&mut self, mut src: Cord) {
+    pub(crate) fn append_owned_cord(&mut self, src: Cord) {
         if src.is_empty() {
             return;
         }
-        if src.len() > usize::MAX - self.len() {
-            length_overflow();
-        }
+        let mut src = self.check_length_of(src.len(), src);
         if self.is_empty() {
             match src.data.take_tree() {
                 Some(tree) => self.data.set_tree(tree),
@@ -614,9 +643,7 @@ impl Cord {
         if src.is_empty() {
             return;
         }
-        if src.len() > usize::MAX - self.len() {
-            length_overflow();
-        }
+        self.check_length(src.len());
         if let Some(tree) = src.tree_ref() {
             self.prepend_tree(tree.to_owned());
             return;
@@ -625,13 +652,11 @@ impl Cord {
     }
 
     /// Prepends another cord (owned), stealing its tree.
-    pub(crate) fn prepend_owned_cord(&mut self, mut src: Cord) {
+    pub(crate) fn prepend_owned_cord(&mut self, src: Cord) {
         if src.is_empty() {
             return;
         }
-        if src.len() > usize::MAX - self.len() {
-            length_overflow();
-        }
+        let mut src = self.check_length_of(src.len(), src);
         if let Some(tree) = src.data.take_tree() {
             self.prepend_tree(tree);
             return;
@@ -642,6 +667,9 @@ impl Cord {
     /// Appends a large owned buffer, adopting it if worthwhile.
     pub(crate) fn append_owned<O: StableBytes>(&mut self, owner: O, capacity: usize) {
         let len = owner.as_bytes().len();
+        // Checked here, while `owner` can still be dropped before the
+        // overflow panic: the small path below copies from a live `owner`.
+        let owner = self.check_length_of(len, owner);
         if len <= MAX_BYTES_TO_COPY {
             self.append_slice(owner.as_bytes());
         } else {
@@ -663,6 +691,9 @@ impl Cord {
     /// Prepends a large owned buffer, adopting it if worthwhile.
     pub(crate) fn prepend_owned<O: StableBytes>(&mut self, owner: O, capacity: usize) {
         let len = owner.as_bytes().len();
+        // Checked here, while `owner` can still be dropped before the
+        // overflow panic: the small path below copies from a live `owner`.
+        let owner = self.check_length_of(len, owner);
         if len <= MAX_BYTES_TO_COPY {
             self.prepend_slice(owner.as_bytes());
         } else {
@@ -935,10 +966,11 @@ impl Cord {
     ///
     /// # Panics
     ///
-    /// Panics if the combined length would exceed `usize::MAX`. This is only
-    /// reachable by appending a `Cord`/`&Cord`, and only through structural
-    /// sharing (e.g. repeatedly appending a cord to itself) — in practice the
-    /// [reference-count limit](Self#limits) aborts the process first.
+    /// Panics if the combined length would exceed `usize::MAX`. Only
+    /// reachable through structural sharing (e.g. repeatedly appending a cord
+    /// to itself), which makes a cord's length independent of the memory
+    /// behind it — on 32-bit targets a few doublings of a 1 MiB cord get
+    /// there.
     ///
     /// ```
     /// use cord_rs::Cord;
@@ -963,10 +995,8 @@ impl Cord {
     ///
     /// # Panics
     ///
-    /// Panics if the combined length would exceed `usize::MAX`. This is only
-    /// reachable by prepending a `Cord`/`&Cord`, and only through structural
-    /// sharing (e.g. repeatedly prepending a cord to itself) — in practice
-    /// the [reference-count limit](Self#limits) aborts the process first.
+    /// Panics if the combined length would exceed `usize::MAX`. Only
+    /// reachable through structural sharing; see [`append`](Self::append).
     ///
     /// ```
     /// use cord_rs::Cord;
@@ -1118,15 +1148,18 @@ impl Cord {
             return;
         }
         if tree.is_btree() {
-            // SAFETY: `sub_tree` returns a fresh reference covering the
-            // requested suffix; `unref` releases `self`'s original one.
-            let owned = unsafe {
-                let raw = tree.as_ptr();
-                let sub = CordRepBtree::sub_tree(as_btree(raw), n, tree.len() - n);
-                unref(raw);
-                OwnedRep::from_raw(sub)
-            };
-            self.data.set_tree(owned);
+            let raw = tree.as_ptr();
+            // SAFETY: `sub_tree` borrows the live tree and returns a fresh
+            // reference covering the requested suffix.
+            let sub = unsafe { OwnedRep::from_raw(CordRepBtree::sub_tree(as_btree(raw), n, tree.len() - n)) };
+            // Install the suffix before releasing the old tree: dropping the
+            // discarded prefix may run a `from_owner` destructor, which may
+            // panic, and `self` must not point at the old tree by then.
+            // `set_tree` overwrites `self`'s reference on `raw` without
+            // releasing it, so that reference is released here instead.
+            self.data.set_tree(sub);
+            // SAFETY: releases the reference `self` held on the old tree.
+            unsafe { unref(raw) };
             return;
         }
         let tree_len = tree.len();
@@ -1182,11 +1215,27 @@ impl Cord {
             return;
         }
         if tree.is_btree() {
-            // SAFETY: `remove_suffix` adopts `tree`'s reference and returns
-            // the shortened tree, so no separate `unref` is needed.
-            let owned =
-                unsafe { OwnedRep::from_raw(CordRepBtree::remove_suffix(as_btree(tree.as_ptr()), n)) };
-            self.data.set_tree(owned);
+            // `remove_suffix` defers releasing the discarded suffix (which
+            // may run a panicking `from_owner` destructor) to `released`,
+            // dropped only once `self` holds the shortened tree again: on
+            // such a panic `self` keeps the truncated contents, and nothing
+            // leaks. (`take_tree` always returns the tree here: `tree_ref`
+            // found one.)
+            if let Some(cur) = self.data.take_tree() {
+                let mut released = DeferredRelease::new();
+                // SAFETY: `remove_suffix` adopts `cur`'s reference and returns
+                // the shortened tree, so no separate `unref` is needed; that
+                // tree is stored before `released` drops.
+                let owned = unsafe {
+                    OwnedRep::from_raw(CordRepBtree::remove_suffix(
+                        as_btree(cur.into_raw()),
+                        n,
+                        &mut released,
+                    ))
+                };
+                self.data.set_tree(owned);
+                drop(released);
+            }
             return;
         }
         let tree_len = tree.len();
@@ -2318,8 +2367,11 @@ impl Extend<u8> for Cord {
         // panicking `iter` (e.g. a user `Iterator::next` that panics
         // partway through) must not lose the up-to-255 already-consumed
         // bytes sitting in the buffer. `Guard::drop` flushes them on
-        // unwinding; the happy path flushes explicitly and defuses the
-        // guard (by zeroing `filled`) so `drop` is then a no-op.
+        // unwinding. A panic there would abort the process, so the guard
+        // never overflows: every flush zeroes `filled` *before* appending
+        // (if an append itself panics with a length overflow, the guard must
+        // not retry it), and the guard appends only the bytes that still fit
+        // (a panicking iterator may leave more buffered than that).
         struct Guard<'a> {
             cord: &'a mut Cord,
             buffer: [u8; 256],
@@ -2327,9 +2379,8 @@ impl Extend<u8> for Cord {
         }
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
-                if self.filled > 0 {
-                    self.cord.append_slice(&self.buffer[..self.filled]);
-                }
+                let fits = self.filled.min(usize::MAX - self.cord.len());
+                self.cord.append_slice(&self.buffer[..fits]);
             }
         }
 
@@ -2338,12 +2389,12 @@ impl Extend<u8> for Cord {
             guard.buffer[guard.filled] = byte;
             guard.filled += 1;
             if guard.filled == guard.buffer.len() {
-                guard.cord.append_slice(&guard.buffer);
                 guard.filled = 0;
+                guard.cord.append_slice(&guard.buffer);
             }
         }
-        guard.cord.append_slice(&guard.buffer[..guard.filled]);
-        guard.filled = 0;
+        let filled = core::mem::take(&mut guard.filled);
+        guard.cord.append_slice(&guard.buffer[..filled]);
     }
 }
 
