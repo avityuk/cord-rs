@@ -25,9 +25,12 @@ permissions:
   contents: read
   issues: write
 
+# One run at a time per branch or pull request. A pull request's newer run
+# replaces its older one; scheduled and manual runs on main queue instead, and
+# pull-request runs (in their own groups) never cancel them.
 concurrency:
-  group: fuzz-nightly
-  cancel-in-progress: false
+  group: fuzz-nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fuzz:
