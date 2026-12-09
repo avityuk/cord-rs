@@ -307,3 +307,33 @@ fn total_more_precise_is_fast_on_self_appended_cords() {
     let single = make_cord(16, b'x').estimated_memory_usage(TOTAL_MORE_PRECISE);
     assert!(precise > single);
 }
+
+#[test]
+fn total_more_precise_is_stable_while_other_threads_share_the_tree() {
+    // `TotalMorePrecise` skips deduplication for nodes with a refcount of
+    // one. Other threads sharing parts of the tree (raising those refcounts
+    // mid-analysis) must not change the result: the cord itself is unchanged.
+    let (edges, rounds) = if cfg!(miri) { (40, 4) } else { (400, 200) };
+    let mut cord = Cord::new();
+    for byte in (0..=u8::MAX).cycle().take(edges) {
+        cord.append(&[byte; 1000][..]);
+    }
+    let expected = cord.estimated_memory_usage(TOTAL_MORE_PRECISE);
+    assert_eq!(expected, cord.estimated_memory_usage(TOTAL));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for i in 0..rounds {
+                // Copy-on-write edits and slices share (and reference) the
+                // cord's nodes, then release them.
+                let mut copy = cord.clone();
+                copy.append(b"tail");
+                copy.truncate(edges * 1000 / 2 + i);
+                let slice = cord.slice(1000..edges * 1000 - 1000);
+                drop((copy, slice));
+            }
+        });
+        for _ in 0..rounds {
+            assert_eq!(cord.estimated_memory_usage(TOTAL_MORE_PRECISE), expected);
+        }
+    });
+}
