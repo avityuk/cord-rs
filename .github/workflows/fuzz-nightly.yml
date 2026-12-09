@@ -1,7 +1,8 @@
 # Nightly coverage-guided fuzzing of every bolero harness: longer runs than
 # ci.yml's 5-minute `fuzz` job, on all of the runner's cores, starting from and
 # growing the corpus that job also restores. A crash fails the run, uploads the
-# input, and opens an issue (or comments on the open one) for the target.
+# input, and opens an issue assigned to the repository's owner (or comments on
+# the open one) for the target.
 name: fuzz-nightly
 
 on:
@@ -107,5 +108,8 @@ jobs:
           if [ -n "$number" ]; then
             gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$body" > /dev/null
           else
-            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" > /dev/null
+            # Assigned to the repository's owner, so it notifies them whatever
+            # their watch settings.
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" \
+              -f "assignees[]=$GITHUB_REPOSITORY_OWNER" > /dev/null
           fi

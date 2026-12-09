@@ -206,7 +206,8 @@ of the runner's cores, then drops corpus entries that add no coverage
 (`cargo bolero reduce`). Both start from the corpus the last run left in the
 Actions cache, so the short pull-request runs build on the nightly ones. A
 nightly crash uploads the input as an artifact and opens an issue titled
-"Nightly fuzzing failed: <target>" (or comments on the open one). To fuzz
+"Nightly fuzzing failed: <target>", assigned to the repository's owner (or
+comments on the open one). To fuzz
 longer on demand, run the workflow from the Actions tab with a different
 `fuzz_time`. GitHub disables scheduled workflows in a public repository after
 60 days without activity; re-enable it from the Actions tab.
