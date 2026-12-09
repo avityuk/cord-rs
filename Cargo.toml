@@ -17,6 +17,10 @@ categories = ["data-structures", "memory-management", "no-std"]
 include = [
     "src/**",
     "tests/**",
+    # A fuzz corpus left by running `cargo bolero test` directly (git-ignored,
+    # but `include` bypasses .gitignore); committed crash inputs under
+    # tests/__fuzz__ still ship. scripts/fuzz.sh keeps its corpus in .fuzz/.
+    "!tests/__fuzz__/*/corpus/**",
     "benches/**",
     "scripts/*.sh",
     "README.md",
@@ -48,10 +52,22 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 
-# proptest's RNG (getrandom) does not build on wasm32-unknown-unknown, which
-# the check gate uses to compile-check the 32-bit layouts.
+# bolero's random engine seeds from the OS RNG (getrandom), which does not
+# build on wasm32-unknown-unknown, which the check gate uses to compile-check
+# the 32-bit layouts.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-proptest = "1.4"
+bolero = "0.13.7"
+
+# The profile `cargo bolero test` builds fuzz targets with (scripts/fuzz.sh).
+# It inherits `dev` so debug assertions stay on: they guard the contracts of
+# the rep layer's unsafe code, which is what fuzzing is here to stress.
+# `codegen-units = 1` per bolero's documentation (known miscompilations with
+# sanitizer coverage otherwise).
+[profile.fuzz]
+inherits = "dev"
+opt-level = 3
+incremental = false
+codegen-units = 1
 
 [[bench]]
 name = "cord"

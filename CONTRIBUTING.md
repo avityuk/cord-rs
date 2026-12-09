@@ -23,9 +23,9 @@ needs nothing beyond stable ≥ 1.95.
 | `src/rep.rs`, `src/rep/*.rs` | The `unsafe` rep layer (`flat`, `external`, `btree`, `navigator`, `reader`, `analysis`) |
 | `src/rep/*_tests.rs`, `src/rep/test_util.rs` | Internal rep-layer test suites (unit tests: they need `pub(crate)` access) |
 | `src/bytes_impl.rs`, `src/serde_impl.rs` | Feature-gated integrations |
-| `tests/` | Public-API suites, by area: `cord/` (one binary — `construct.rs`, `edit.rs`, `slice.rs`, `compare.rs`, `iterate.rs`, `memory.rs`, `stress.rs` for heavy structural workloads), `cord_buffer.rs` (the `CordBuffer` API), `panics.rs` (documented panic paths), plus `model.rs` (proptest vs `Vec<u8>` oracle), `features.rs` (the optional integrations) and `common/mod.rs` (helpers shared by the test binaries) |
+| `tests/` | Public-API suites, by area: `cord/` (one binary — `construct.rs`, `edit.rs`, `slice.rs`, `compare.rs`, `iterate.rs`, `memory.rs`, `stress.rs` for heavy structural workloads), `cord_buffer.rs` (the `CordBuffer` API), `panics.rs` (documented panic paths), plus `model.rs` (bolero model test vs `Vec<u8>` oracle; also the fuzz target, with its saved inputs under `__fuzz__/`), `features.rs` (the optional integrations) and `common/mod.rs` (helpers shared by the test binaries) |
 | `benches/cord.rs` | Criterion benchmarks |
-| `scripts/` | `check.sh` (fast gate), `miri.sh`, `sanitize.sh`, `hooks/pre-commit` |
+| `scripts/` | `check.sh` (fast gate), `miri.sh`, `sanitize.sh`, `fuzz.sh`, `hooks/pre-commit` |
 | `ci/no_std_bin/` | A standalone crate (own `[workspace]`, not a member of this one): a real linked bare-metal `no_std` binary, see "The `no_std` binary" below |
 
 ## Before every commit
@@ -78,7 +78,7 @@ locally):
 ```sh
 scripts/miri.sh        # Miri with strict provenance: the unit tests (debug and release) and every integration suite (~35-45 min)
 scripts/sanitize.sh    # AddressSanitizer + ThreadSanitizer builds of the whole suite (~5 min)
-PROPTEST_CASES=3000 cargo test --all-features --release --test model   # longer model run (~10 s)
+BOLERO_RANDOM_ITERATIONS=3000 cargo test --all-features --release --test model   # longer model run
 ```
 
 Useful narrowing while iterating:
@@ -165,15 +165,42 @@ linked ELF (`nm -u target/aarch64-unknown-none/release/no_std_bin`). Actually
 
 Its `Cargo.lock` is committed, like the crate's own.
 
+## Fuzzing
+
+`tests/model.rs` is a [bolero](https://crates.io/crates/bolero) harness, so
+the same test also runs as a fuzz target. `cargo test` feeds it random inputs
+(200 by default; `BOLERO_RANDOM_ITERATIONS` overrides). `scripts/fuzz.sh` runs
+it under libFuzzer with AddressSanitizer, which keeps and mutates the inputs
+that reach new code. It needs nightly and `cargo-bolero`:
+
+```sh
+cargo install cargo-bolero --locked --no-default-features
+scripts/fuzz.sh                  # 10 minutes
+FUZZ_TIME=1h scripts/fuzz.sh     # longer
+```
+
+The fuzzer's working corpus goes to `.fuzz/corpus/` (git-ignored), and the
+next run starts from it. A failing input goes to
+`tests/__fuzz__/cord_matches_vec_oracle/crashes/`, and `cargo test` (Miri and
+the sanitizer runs included) replays everything in that directory before its
+random inputs. Commit the crash file together with its
+fix so it stays a regression test. A saved input is decoded by the generators
+in `tests/model.rs`, so changing `Input`, `Op` or `Data` reinterprets old
+files; they still run, but no longer replay the original failure.
+
+A failure from the random run prints the shrunk input and a
+`BOLERO_RANDOM_SEED=...` line; set that variable to replay the same inputs.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
-- `test`: `cargo test` with all features, default features, and no features on Linux, macOS and Windows, plus a 2000-case model run in release.
+- `test`: `cargo test` with all features, default features, and no features on Linux, macOS and Windows, plus a 2000-input model run in release.
 - `lint`: `cargo fmt --check`, pedantic clippy (both feature configurations), docs with `-D warnings`, an MSRV (1.95) check (all features, no features, and no-default-features with `bytes,serde`), and, on nightly, `cargo doc` with `--cfg docsrs` (what `[package.metadata.docs.rs]` passes) so a docs.rs-only failure — the nightly-only `doc_cfg` feature that badges `#[cfg(feature = "std")]` items, say — is caught in CI instead of after publishing; the plain stable `cargo doc` step above can't reproduce it.
 - `features`: `cargo hack --feature-powerset` for `check` (`--no-dev-deps`), `clippy -- -D warnings` and `doc` (`RUSTDOCFLAGS=-D warnings`), covering every combination of the optional features rather than just none/all.
 - `cross`: the full test suite on `i686` (32-bit), plus `powerpc64` (big-endian) and `wasm32` builds.
 - `no_std`: `cargo check --lib --no-default-features` across the four combinations of `bytes`/`serde` with `std` off, plus a clippy run with both, on `aarch64-unknown-none`, a target with no `std` at all (unlike the `wasm32` build above, which still links it) — then, on top of that, four real linked builds of `ci/no_std_bin/` (debug/release × default/`bytes,serde`; see "The `no_std` binary" above).
+- `fuzz`: `scripts/fuzz.sh` for 5 minutes, starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact.
 - `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly, plus a step running the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs under Miri for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. Required, like every other job.
 
 ## Conventions

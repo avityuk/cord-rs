@@ -7,13 +7,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MIRIFLAGS="${MIRIFLAGS:--Zmiri-strict-provenance}"
-export PROPTEST_CASES="${PROPTEST_CASES:-4}"
 cargo +nightly miri test --all-features --lib "$@"
 cargo +nightly miri test --all-features --test cord "$@"
 cargo +nightly miri test --all-features --test cord_buffer "$@"
-# proptest calls getcwd during startup, which Miri's isolation forbids
-# (persistence is already off under Miri; the call happens regardless), so
-# this one leg runs with isolation disabled, strict provenance kept.
+# The model test's bolero harness first replays any saved crash inputs under
+# tests/__fuzz__/, and looking for that directory is file-system access Miri's
+# isolation forbids, so this one leg runs with isolation disabled, strict
+# provenance kept. Under Miri the main model test only replays those saved
+# inputs and skips random ones; the random run is `miri_short_sequences`, 8
+# cases of shorter sequences (see MIRI_ITERATIONS in tests/model.rs).
+# BOLERO_RANDOM_ITERATIONS changes only that short run's count.
 MIRIFLAGS="$MIRIFLAGS -Zmiri-disable-isolation" cargo +nightly miri test --all-features --test model "$@"
 cargo +nightly miri test --all-features --test features "$@"
 cargo +nightly miri test --all-features --test panics "$@"
