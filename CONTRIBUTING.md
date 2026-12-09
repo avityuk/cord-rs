@@ -186,6 +186,7 @@ cargo install cargo-bolero --locked --no-default-features
 scripts/fuzz.sh                                  # the model test, 10 minutes
 scripts/fuzz.sh cursor_matches_slice_oracle      # another target
 FUZZ_TIME=1h scripts/fuzz.sh                     # longer
+scripts/fuzz.sh cord_matches_vec_oracle -j 4     # 4 workers (logs in fuzz-*.log)
 ```
 
 The fuzzer's working corpus goes to `.fuzz/<target>/corpus/` (git-ignored),
@@ -197,6 +198,18 @@ saved input is decoded by the harness's generators (its `Input` and the types
 under it, and `Data` in `tests/bolero_support/mod.rs`), so changing them
 reinterprets old files; they still run, but no longer replay the original
 failure.
+
+CI fuzzes in two places. On every push and pull request, `ci.yml`'s `fuzz`
+job runs each target for 5 minutes. Every night,
+`.github/workflows/fuzz-nightly.yml` runs each target for 45 minutes on all
+of the runner's cores, then drops corpus entries that add no coverage
+(`cargo bolero reduce`). Both start from the corpus the last run left in the
+Actions cache, so the short pull-request runs build on the nightly ones. A
+nightly crash uploads the input as an artifact and opens an issue titled
+"Nightly fuzzing failed: <target>" (or comments on the open one). To fuzz
+longer on demand, run the workflow from the Actions tab with a different
+`fuzz_time`. GitHub disables scheduled workflows in a public repository after
+60 days without activity; re-enable it from the Actions tab.
 
 A failure from the random run prints the shrunk input and a
 `BOLERO_RANDOM_SEED=...` line; set that variable to replay the same inputs.
@@ -210,7 +223,7 @@ A failure from the random run prints the shrunk input and a
 - `features`: `cargo hack --feature-powerset` for `check` (`--no-dev-deps`), `clippy -- -D warnings` and `doc` (`RUSTDOCFLAGS=-D warnings`), covering every combination of the optional features rather than just none/all.
 - `cross`: the full test suite on `i686` (32-bit), plus `powerpc64` (big-endian) and `wasm32` builds.
 - `no_std`: `cargo check --lib --no-default-features` across the four combinations of `bytes`/`serde` with `std` off, plus a clippy run with both, on `aarch64-unknown-none`, a target with no `std` at all (unlike the `wasm32` build above, which still links it) — then, on top of that, four real linked builds of `ci/no_std_bin/` (debug/release × default/`bytes,serde`; see "The `no_std` binary" above).
-- `fuzz`: `scripts/fuzz.sh` for 5 minutes per target (one job each), starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact.
+- `fuzz`: `scripts/fuzz.sh` for 5 minutes per target (one job each), starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact. The longer nightly runs are in `fuzz-nightly.yml` (see Fuzzing).
 - `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly, plus a step running the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs under Miri for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. Required, like every other job.
 
 ## Conventions

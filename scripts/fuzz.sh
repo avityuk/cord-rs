@@ -17,7 +17,9 @@
 # all of it too.
 #
 # Runs for FUZZ_TIME (default 10min; any duration cargo-bolero's -T accepts,
-# such as 30s or 1h). CI runs each target for 5 minutes. Needs nightly and
+# such as 30s or 1h). CI runs each target for 5 minutes on every push, and
+# for 45 minutes on all cores nightly (--jobs, which logs each worker to
+# fuzz-<n>.log; see .github/workflows/fuzz-nightly.yml). Needs nightly and
 # cargo-bolero (development only -- using the crate needs stable):
 #   rustup toolchain install nightly
 #   cargo install cargo-bolero --locked --no-default-features
