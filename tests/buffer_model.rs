@@ -242,10 +242,12 @@ fn hash<H: Hash + ?Sized>(h: &H) -> u64 {
 
 /// Checks the capacity of a buffer fresh from `with_capacity(capacity)`, or
 /// from `with_capacity_and_block_size(capacity, block)` if `block` is set.
-/// Never more than the default limit or the block allows. At least the
-/// request, up to that limit, except that a block-sized request over the
-/// default limit may round down to the highest power of two below it (less
-/// the flat's header), as documented.
+/// Never more than the default limit or the block allows. With a block, a
+/// request of at least the block size (both capped at `MAX_BLOCK_SIZE`) gets
+/// the full block, as documented; a smaller one gets at least the request,
+/// except that one over the default limit may round down to the highest power
+/// of two below it (less the flat's header). Without a block, at least the
+/// request, up to the default limit.
 fn check_capacity(buffer: &CordBuffer, capacity: usize, block: Option<usize>, step: usize) {
     let got = buffer.capacity();
     let default = CordBuffer::DEFAULT_MAX_CAPACITY;
@@ -253,6 +255,10 @@ fn check_capacity(buffer: &CordBuffer, capacity: usize, block: Option<usize>, st
         Some(block) => {
             let max = CordBuffer::max_capacity_for(block);
             let want = capacity.min(CordBuffer::MAX_BLOCK_SIZE);
+            if want >= block.min(CordBuffer::MAX_BLOCK_SIZE) {
+                assert_eq!(got, max, "step {step}: capacity for {capacity} is not the full block {block}");
+                return;
+            }
             let min = if want <= default { want } else { want / 2 - internal::FLAT_OVERHEAD };
             (max, min.min(max))
         }
