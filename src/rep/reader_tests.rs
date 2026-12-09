@@ -49,7 +49,7 @@ fn next() {
             assert_eq!(reader.remaining(), 0);
 
             // Reading beyond EOF returns empty.
-            assert!(reader.next().is_empty());
+            assert_eq!(reader.next(), []);
 
             unref(node.as_rep());
         }
@@ -100,7 +100,7 @@ fn skip_beyond_length() {
         tree = CordRepBtree::append(tree, make_flat(b"def"));
         let mut reader = CordRepBtreeReader::new();
         reader.init(BtreeRef::from_raw(tree));
-        assert!(reader.skip(100).is_empty());
+        assert_eq!(reader.skip(100), []);
         assert_eq!(reader.remaining(), 0);
         unref(tree.as_rep());
     }
@@ -118,7 +118,7 @@ fn seek() {
                 let mut reader = CordRepBtreeReader::new();
                 reader.init(BtreeRef::from_raw(node));
                 let chunk = reader.seek(seek);
-                assert!(!chunk.is_empty());
+                assert_ne!(chunk, []);
                 assert_eq!(chunk, &data[seek..seek + chunk.len()]);
                 assert_eq!(reader.remaining(), data.len() - seek - chunk.len());
             }
@@ -134,9 +134,9 @@ fn seek_beyond_length() {
         tree = CordRepBtree::append(tree, make_flat(b"def"));
         let mut reader = CordRepBtreeReader::new();
         reader.init(BtreeRef::from_raw(tree));
-        assert!(reader.seek(6).is_empty());
+        assert_eq!(reader.seek(6), []);
         assert_eq!(reader.remaining(), 0);
-        assert!(reader.seek(100).is_empty());
+        assert_eq!(reader.seek(100), []);
         assert_eq!(reader.remaining(), 0);
         unref(tree.as_rep());
     }
@@ -248,10 +248,10 @@ fn read_exhaustive() {
                     assert_eq!(reader.remaining(), remaining - chunk.len());
 
                     if remaining > 0 {
-                        assert!(!chunk.is_empty());
+                        assert_ne!(chunk, []);
                         assert_eq!(chunk, &data[consumed..consumed + chunk.len()]);
                     } else {
-                        assert!(chunk.is_empty());
+                        assert_eq!(chunk, []);
                     }
                 }
             }
