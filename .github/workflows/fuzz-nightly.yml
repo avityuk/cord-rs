@@ -21,9 +21,10 @@ on:
     paths:
       - .github/workflows/fuzz-nightly.yml
 
+# Read-only by default; only the `report` job, which runs only on schedule,
+# can write issues.
 permissions:
   contents: read
-  issues: write
 
 # One run at a time per branch or pull request. A pull request's newer run
 # replaces its older one; scheduled and manual runs on main queue instead, and
@@ -40,13 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: cord_matches_vec_oracle
-            test: model
-          - target: cursor_matches_slice_oracle
-            test: cursor_model
-          - target: buffer_matches_vec_oracle
-            test: buffer_model
+        target:
+          - cord_matches_vec_oracle
+          - cursor_matches_slice_oracle
+          - buffer_matches_vec_oracle
     env:
       CORPUS: .fuzz/${{ matrix.target }}/corpus
     steps:
@@ -72,16 +70,20 @@ jobs:
           FUZZ_TIME: ${{ inputs.fuzz_time || (github.event_name == 'pull_request' && '2min') || '45min' }}
       # Drop corpus entries that add no coverage over the rest, so the corpus
       # (and each later run's start-up) stays small. `cargo bolero reduce`
-      # only works on the corpus under tests/__fuzz__, so move it there and
-      # back.
+      # only works on the corpus under tests/__fuzz__, so it reduces a copy
+      # there, which replaces the corpus only once the reduction succeeds: if
+      # it fails, the full corpus is still saved below.
       - name: Reduce the corpus
         if: always() && hashFiles(format('{0}/*', env.CORPUS)) != ''
         run: |
-          mkdir -p "tests/__fuzz__/${{ matrix.target }}"
-          mv "$CORPUS" "tests/__fuzz__/${{ matrix.target }}/corpus"
+          copy="tests/__fuzz__/${{ matrix.target }}/corpus"
+          rm -rf "$copy"
+          mkdir -p "$(dirname "$copy")"
+          cp -R "$CORPUS" "$copy"
           cargo +nightly bolero reduce ${{ matrix.target }} --all-features
-          mv "tests/__fuzz__/${{ matrix.target }}/corpus" "$CORPUS"
-          echo "corpus: $(ls "$CORPUS" | wc -l) inputs"
+          echo "corpus: $(ls "$CORPUS" | wc -l) inputs, $(ls "$copy" | wc -l) after reducing"
+          rm -rf "$CORPUS"
+          mv "$copy" "$CORPUS"
       - uses: actions/cache/save@v4
         if: always() && hashFiles(format('{0}/*', env.CORPUS)) != ''
         with:
@@ -94,25 +96,43 @@ jobs:
           path: |
             tests/__fuzz__/${{ matrix.target }}/crashes
             fuzz-*.log
-      - name: Report the crash in an issue
-        if: failure() && github.event_name == 'schedule'
+
+  # Opens an issue for each target whose fuzz job did not succeed, assigned
+  # to the repository's owner so it notifies them whatever their watch
+  # settings, or comments on the open issue for that target.
+  report:
+    name: report failures
+    needs: fuzz
+    if: always() && github.event_name == 'schedule' && needs.fuzz.result != 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open or update an issue per failed target
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ matrix.target }}
-          TEST: ${{ matrix.test }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Nightly fuzzing failed: $TARGET"
-          body="The nightly fuzz run of \`$TARGET\` failed: $RUN_URL
+          set -o pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | startswith("fuzz (")) | select(.conclusion != "success")
+                  | "\(.name | ltrimstr("fuzz (") | rtrimstr(")")) \(.conclusion) \(.html_url)"' |
+          while read -r target conclusion job_url; do
+            export TITLE="Nightly fuzzing failed: $target"
+            body="The nightly fuzz run of \`$target\` ended in \`$conclusion\`: $job_url (run: $RUN_URL)
 
-          If it found a crash, the input is in the run's \`fuzz-crashes-$TARGET\` artifact. To reproduce, put the \`crash-*\` file in \`tests/__fuzz__/$TARGET/crashes/\` and run \`cargo test --all-features --test $TEST\`. Commit the file together with the fix so it stays a regression test."
-          number=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
-            --jq "map(select(.pull_request == null and .title == \"$title\")) | first | .number // empty")
-          if [ -n "$number" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$body" > /dev/null
-          else
-            # Assigned to the repository's owner, so it notifies them whatever
-            # their watch settings.
-            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" \
-              -f "assignees[]=$GITHUB_REPOSITORY_OWNER" > /dev/null
-          fi
+          If it found a crash, the input is in the run's \`fuzz-crashes-$target\` artifact. To reproduce, put the \`crash-*\` file in \`tests/__fuzz__/$target/crashes/\` and run \`cargo test --all-features\`, which replays every saved crash. Commit the file together with the fix so it stays a regression test."
+            # Every page of open issues, not just the first: pull requests
+            # share the listing, and an old issue can be on any page.
+            number=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+              --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number')
+            number=${number%%$'\n'*}
+            if [ -n "$number" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$body" > /dev/null
+              echo "$target: commented on #$number"
+            else
+              gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -f body="$body" \
+                -f "assignees[]=$GITHUB_REPOSITORY_OWNER" --jq '"\(env.TITLE): opened #\(.number)"'
+            fi
+          done
