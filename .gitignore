@@ -1,2 +1,6 @@
 /target
 *.profraw
+# The fuzzer's working corpus (scripts/fuzz.sh). Crash inputs under
+# tests/__fuzz__/*/crashes are not ignored: commit one with its fix, and
+# `cargo test` replays it from then on.
+/tests/__fuzz__/*/corpus

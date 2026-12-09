@@ -326,10 +326,12 @@ The core is a reference-counted tree in the abseil tradition and uses
   `cord_rep_btree_navigator_test.cc`, `cord_rep_btree_reader_test.cc`,
   `cord_data_edge_test.cc`), rewritten against the Rust API; like the rest of
   the crate they derive from Apache-2.0 licensed Abseil code (see `NOTICE`).
-- A [proptest] model test runs random operation sequences (append, prepend,
-  slice, split, advance, truncate, clone, make_contiguous, cursor reads, ...) on
+- A model test runs random operation sequences (append, prepend, slice,
+  split, advance, truncate, clone, make_contiguous, cursor reads, ...) on
   several cords sharing structure, against `Vec<u8>` oracles, validating the
-  tree after every step.
+  tree after every step. It is a [bolero] harness: `cargo test` runs it on
+  random inputs, and CI also runs it under a coverage-guided fuzzer
+  (libFuzzer with AddressSanitizer).
 - The test suite runs under [Miri] with strict provenance and under
   AddressSanitizer / ThreadSanitizer; both are required CI jobs.
 - 64-bit and 32-bit targets, little and big endian, are supported (CI covers
@@ -346,13 +348,14 @@ a 32-bit compile of the crate and tests; and a bare-metal `no_std` check on
 `aarch64-unknown-none`, skipped with a message when the target isn't
 installed — `rustup target add aarch64-unknown-none`);
 `scripts/miri.sh` and `scripts/sanitize.sh` are the required pre-push
-soundness checks (nightly — a development-only requirement); `cargo bench`
+soundness checks (nightly — a development-only requirement); `scripts/fuzz.sh`
+fuzzes the model test; `cargo bench`
 runs the Criterion benchmarks.
 
 ## Minimum supported Rust version
 
 1.95 (edition 2024) to build and use the crate; validation tooling (Miri,
-sanitizers) additionally needs a nightly toolchain.
+sanitizers, fuzzing) additionally needs a nightly toolchain.
 
 ## License
 
@@ -369,5 +372,5 @@ This project is not affiliated with or endorsed by the Abseil project. See
 [`memchr`]: https://crates.io/crates/memchr
 [`CordSource`]: https://docs.rs/cord-rs/latest/cord_rs/trait.CordSource.html
 [`cord_rs::iter`]: https://docs.rs/cord-rs/latest/cord_rs/iter/index.html
-[proptest]: https://crates.io/crates/proptest
+[bolero]: https://crates.io/crates/bolero
 [Miri]: https://github.com/rust-lang/miri
