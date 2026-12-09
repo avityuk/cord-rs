@@ -835,3 +835,44 @@ fn dropping_a_tree_with_a_panicking_owner_releases_everything_else() {
         assert!(result.is_err(), "the owner's panic propagates");
     }
 }
+
+#[test]
+fn take_append_buffer_keeps_a_shared_left_subtree_alive() {
+    // Regression test for GitHub issue #1: once the append buffer was
+    // extracted, collapsing the now size-1 root deleted its remaining left
+    // child without checking that child was unshared, freeing a node another
+    // cord still referenced (use-after-free, then double free).
+    let ext = |b: u8| Cord::from(vec![b; 512]);
+    // `c1` = Node[B-leaf [flat B], A-leaf [flat0 (spare capacity), 5 externals]].
+    let mut c1 = Cord::from(&[b'0'; 20][..]);
+    for i in 0..5 {
+        c1.append(ext(b'a' + i));
+    }
+    c1.prepend(&[b'B'; 20][..]);
+    let mut c2 = c1.clone();
+    // `c1` = Node[B-leaf (shared with `c2`), new leaf [flat0]].
+    c1.truncate(40);
+    // `c2` = Node[P-leaf, B-leaf, A-leaf], then drops A-leaf (in place), so
+    // flat0 is unshared again while B-leaf is still shared with `c1`.
+    let mut p = Cord::new();
+    for i in 0..6 {
+        p.append(ext(b'p' + i));
+    }
+    c2.prepend(p);
+    c2.truncate(6 * 512 + 20);
+
+    let mut buffer = c1.take_append_buffer_with(0, 1, 1);
+    assert_eq!(buffer.as_slice(), &[b'0'; 20]);
+    common::check(&c1, &[b'B'; 20]);
+    let mut expected: Vec<u8> = (0..6).flat_map(|i| [b'p' + i; 512]).collect();
+    expected.extend_from_slice(&[b'B'; 20]);
+    common::check(&c2, &expected);
+
+    buffer.put_slice(b"!");
+    c1.append(buffer);
+    drop(c2);
+    let mut expected = vec![b'B'; 20];
+    expected.extend_from_slice(&[b'0'; 20]);
+    expected.push(b'!');
+    common::check(&c1, &expected);
+}

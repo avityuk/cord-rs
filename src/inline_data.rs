@@ -13,12 +13,20 @@ use core::mem::MaybeUninit;
 
 use crate::rep::{CordRep, MAX_INLINE, OwnedRep, RepRef, UniqueRep, small_u8};
 
+/// Bytes after the rep pointer: none on 64-bit targets, 4 on 32-bit ones.
+/// Spelled out (and always written as zeros) so that writing an `AsTree`
+/// covers all 16 bytes: otherwise a tree stored over 12 to 15 bytes of inline
+/// data would keep stale trailing bytes, breaking the zero-tail invariant
+/// that `is_same` relies on.
+const AS_TREE_TAIL: usize = MAX_INLINE + 1 - 8 - core::mem::size_of::<*mut CordRep>();
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct AsTree {
     tag: u8,
     _pad: [u8; 7],
     rep: *mut CordRep,
+    _tail: [u8; AS_TREE_TAIL],
 }
 
 /// See the [module documentation](self).
@@ -30,7 +38,7 @@ pub(crate) union InlineData {
 }
 
 const _: () = assert!(core::mem::size_of::<InlineData>() == MAX_INLINE + 1);
-const _: () = assert!(core::mem::size_of::<AsTree>() <= MAX_INLINE + 1);
+const _: () = assert!(core::mem::size_of::<AsTree>() == MAX_INLINE + 1);
 
 /// The checked, safe view of an [`InlineData`]'s union: the result of
 /// [`InlineData::view`].
@@ -98,7 +106,7 @@ impl InlineData {
     #[inline]
     fn make_tree(&mut self, rep: *mut CordRep) {
         debug_assert!(!rep.is_null());
-        self.tree = AsTree { tag: 1, _pad: [0; 7], rep };
+        self.tree = AsTree { tag: 1, _pad: [0; 7], rep, _tail: [0; AS_TREE_TAIL] };
     }
 
     /// Adopts `rep` as this value's tree, overwriting whatever was here
@@ -431,6 +439,28 @@ mod tests {
         assert!(copy.is_same(&d));
         assert_eq!(InlineData::from_tree(unsafe { OwnedRep::from_raw(fake2) }).as_tree(), fake2);
         assert!(InlineData::from_tree(unsafe { OwnedRep::from_raw(fake2) }).is_same(&d));
+    }
+
+    #[test]
+    fn tree_over_full_inline_data_is_same_as_fresh_tree() {
+        // GitHub issue #4: on 32-bit targets the tree variant used to cover
+        // only 12 of the 16 bytes, so storing a tree over 12 to 15 bytes of
+        // inline data kept stale trailing bytes and `is_same` reported two
+        // values holding the same tree as different.
+        let fake: *mut CordRep = core::ptr::without_provenance_mut(0x1000);
+        for len in 0..=MAX_INLINE {
+            let mut d = InlineData::inline_from(&[0xff; MAX_INLINE][..len]);
+            // SAFETY: see `tree_roundtrip`; `fake` is never dereferenced.
+            d.set_tree(unsafe { OwnedRep::from_raw(fake) });
+            // SAFETY: as above.
+            let fresh = InlineData::from_tree(unsafe { OwnedRep::from_raw(fake) });
+            assert!(d.is_same(&fresh), "inline length {len}");
+            // SAFETY: reading always-initialized bytes of the union.
+            let bytes = unsafe { d.bytes };
+            assert!(
+                bytes[1..8].iter().chain(&bytes[8 + core::mem::size_of::<*mut CordRep>()..]).all(|&b| b == 0)
+            );
+        }
     }
 
     #[test]
