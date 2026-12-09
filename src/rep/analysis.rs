@@ -17,10 +17,12 @@ enum Mode {
 struct Analysis {
     mode: Mode,
     total: f64,
-    // Keyed by pointer address rather than `*const CordRep` itself: this is
-    // a cold memory-accounting path, so a `BTreeSet<usize>` (no `HashSet` is
-    // available under `alloc`) is a fine trade for the simplicity of an
-    // address key over a raw-pointer `Ord` impl.
+    /// Shared nodes (refcount above one) already counted, in
+    /// `TotalMorePrecise` mode. Unshared nodes never enter it, see
+    /// [`add`](Self::add), so it stays empty for a cord that shares nothing.
+    /// Keyed by pointer address rather than `*const CordRep` itself, for the
+    /// simplicity of an address key over a raw-pointer `Ord` impl; a
+    /// `BTreeSet` because no `HashSet` is available under `alloc`.
     counted: BTreeSet<usize>,
     /// Number of nodes visited, for tests to check the traversal's cost.
     #[cfg(test)]
@@ -59,10 +61,20 @@ impl Analysis {
     /// still need to be visited: always, except in `TotalMorePrecise` mode
     /// for a node already counted, whose whole subtree was counted along
     /// with it. Skipping it keeps the number of visits linear in the number
-    /// of distinct nodes (each node has a bounded number of edges), and each
-    /// visit costs one `BTreeSet` insertion, so `O(n log n)` time overall;
-    /// without that, a cord sharing subtrees (e.g. one repeatedly appended
-    /// to itself) took time exponential in its depth.
+    /// of distinct nodes (each node has a bounded number of edges); without
+    /// that, a cord sharing subtrees (e.g. one repeatedly appended to itself)
+    /// took time exponential in its depth.
+    ///
+    /// Only shared nodes need remembering. Each edge pointing at a node holds
+    /// one of its references, and the edges of the tree being analyzed
+    /// cannot change while it is borrowed, so the refcount is never below
+    /// the number of edges in this tree pointing at the node; other threads
+    /// can only add references from outside this tree. A refcount of one
+    /// therefore means a single parent here, so the node is reached exactly
+    /// as often as that parent, which is at most once (by induction from the
+    /// root, reached once). Such nodes skip the set: a cord sharing nothing
+    /// costs no more than in `Total` mode, and only `s` shared nodes cost a
+    /// `BTreeSet` operation each, `O(n + s log s)` time overall.
     #[expect(clippy::cast_precision_loss, reason = "fair share accounting is an approximation by design")]
     fn add(&mut self, size: usize, node: Node<'_>) -> bool {
         #[cfg(test)]
@@ -73,7 +85,7 @@ impl Analysis {
             Mode::Total => self.total += size as f64,
             Mode::FairShare => self.total += size as f64 * node.fraction,
             Mode::TotalMorePrecise => {
-                if !self.counted.insert(node.rep.as_ptr().addr()) {
+                if node.rep.ref_get() != 1 && !self.counted.insert(node.rep.as_ptr().addr()) {
                     return false;
                 }
                 self.total += size as f64;
@@ -211,5 +223,43 @@ mod tests {
         // A handful of nodes per doubling (each self-append adds at most a
         // root and a merged node above the shared halves).
         assert!(analysis.visits <= 4 * doublings + 4, "{} visits", analysis.visits);
+    }
+
+    #[test]
+    fn total_more_precise_skips_the_set_for_unshared_nodes() {
+        // Nothing is shared: every node has a refcount of one, so none is
+        // remembered, and the result matches `Total` mode.
+        let mut cord = Cord::new();
+        for i in 0..200u8 {
+            cord.append(&[i; 1000][..]);
+        }
+        let rep = cord.tree_ref().expect("a 200 KB cord is a tree");
+        assert!(rep.is_btree());
+        let precise = Analysis::analyze(Mode::TotalMorePrecise, rep);
+        assert!(precise.counted.is_empty(), "{} nodes remembered", precise.counted.len());
+        assert_eq!(precise.total, Analysis::analyze(Mode::Total, rep).total);
+    }
+
+    #[test]
+    fn total_more_precise_counts_a_flat_under_unshared_substrings_once() {
+        // Unshared substrings (refcount one, skipping the set) over one flat
+        // shared by all of them: only the flat is remembered, and it is
+        // counted once, where `Total` counts it once per substring.
+        let n: u8 = 50;
+        let big = Cord::from(&[b'x'; 3000][..]);
+        let big_rep = big.tree_ref().expect("a 3000-byte cord is a tree");
+        assert!(big_rep.is_flat(), "a single flat");
+        let big_size = Analysis::analyze(Mode::Total, big_rep).total;
+        let mut cord = Cord::new();
+        for i in 0..usize::from(n) {
+            cord.append(big.slice(i * 30..i * 30 + 1024));
+        }
+        drop(big);
+        let rep = cord.tree_ref().expect("a 50 KiB cord is a tree");
+        assert!(rep.is_btree());
+        let precise = Analysis::analyze(Mode::TotalMorePrecise, rep);
+        assert_eq!(precise.counted.len(), 1);
+        let total = Analysis::analyze(Mode::Total, rep).total;
+        assert_eq!(total - precise.total, f64::from(n - 1) * big_size);
     }
 }

@@ -37,10 +37,10 @@ pub enum MemoryAccounting {
     /// Like [`Total`](Self::Total), except that memory referenced more than
     /// once by this cord is only counted once — e.g. appending the same
     /// cord to a cord twice counts the shared data twice under `Total` but
-    /// once here. More expensive to compute, since it requires
-    /// deduplicating all memory references; prefer [`Total`](Self::Total)
-    /// or [`FairShare`](Self::FairShare) unless an estimate this precise is
-    /// actually needed.
+    /// once here. More expensive to compute when the cord shares memory,
+    /// since references to shared nodes must be deduplicated; prefer
+    /// [`Total`](Self::Total) or [`FairShare`](Self::FairShare) unless an
+    /// estimate this precise is actually needed.
     TotalMorePrecise,
     /// Counts the *approximate* number of bytes held by this cord weighted by
     /// the sharing ratio of that data: memory shared by four cords is charged
@@ -1797,7 +1797,9 @@ impl Cord {
     ///
     /// This is not a cached field: every mode walks every node in the tree
     /// (O(nodes)), and [`TotalMorePrecise`](MemoryAccounting::TotalMorePrecise)
-    /// additionally deduplicates references, costing O(nodes · log nodes).
+    /// additionally deduplicates references to shared nodes, costing
+    /// O(log shared) for each of the `shared` nodes referenced more than
+    /// once; a cord that shares nothing costs the same as in `Total` mode.
     #[must_use]
     pub fn estimated_memory_usage(&self, accounting: MemoryAccounting) -> usize {
         let mut result = core::mem::size_of::<Cord>();
