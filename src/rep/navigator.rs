@@ -526,7 +526,15 @@ impl CordRepBtreeNavigator {
             // and `tree` are always freshly allocated (hence non-null) where
             // wrapped as `NonNull` below.
             let mut height = 0usize;
-            let mut length = edge_offset + n;
+            // A sum past `usize::MAX` exceeds the bytes left in any tree (a
+            // tree holds at most `usize::MAX` bytes, and `edge_offset` lies
+            // inside the current edge), so it is a read past EOF: re-anchor
+            // on the last edge, as the EOF path below does, without walking
+            // the tree or building a subtree only to free it.
+            let Some(mut length) = edge_offset.checked_add(n) else {
+                self.init_last(self.btree());
+                return ReadResult { tree: None, n: 0 };
+            };
             let mut index = self.index[0] as usize;
             let mut node = self.node[0].as_ptr();
             let mut edge = node.edge(index);
@@ -547,6 +555,12 @@ impl CordRepBtreeNavigator {
                     self.index[height] = small_u8(index);
                     height += 1;
                     if height > self.tree_height() {
+                        // EOF. The path is no longer valid here (indices at
+                        // `end()`, and levels below whole subtrees consumed
+                        // above still on earlier nodes): re-anchor it on the
+                        // tree's last edge, where `next()` leaves the
+                        // navigator at the end, so the navigator stays usable.
+                        self.init_last(self.btree());
                         subtree.set_end(subtree_end);
                         if length == 0 {
                             return ReadResult { tree: Some(NonNull::new_unchecked(subtree.as_rep())), n: 0 };
