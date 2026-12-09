@@ -68,7 +68,7 @@ pub(crate) unsafe fn make_flat(value: &[u8]) -> *mut CordRep {
 
 /// `MakeExternal(s)`: an external node owning a private copy of `s`.
 pub(crate) fn make_external(s: &[u8]) -> *mut CordRep {
-    assert!(!s.is_empty());
+    assert_ne!(s, []);
     // SAFETY: asserted non-empty above.
     unsafe { CordRepExternal::create_global(s.to_vec()) }
 }
@@ -128,7 +128,7 @@ pub(crate) unsafe fn create_flats_from_string(data: &[u8], chunk_size: usize) ->
 /// rep; the caller donates its references on all of them.
 pub(crate) unsafe fn cord_rep_btree_from_flats(flats: &[*mut CordRep]) -> *mut CordRepBtree {
     unsafe {
-        assert!(!flats.is_empty());
+        assert_ne!(flats, []);
         let mut node = CordRepBtree::create(flats[0]);
         for &f in &flats[1..] {
             node = CordRepBtree::append(node, f);
