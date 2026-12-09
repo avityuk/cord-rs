@@ -258,6 +258,95 @@ mod bytes_feature {
         assert_eq!(cord.estimated_memory_usage(cord_rs::MemoryAccounting::Total), usage_before);
     }
 
+    /// GitHub issue #6: `advance_mut(0)` is a no-op for every standard
+    /// `BufMut` (generic callers rely on it, e.g. after a 0-byte read), and
+    /// must not panic when no buffer is active: on a fresh writer, after
+    /// `flush`, after an auto-flushing `advance_mut`, or after a `put_slice`
+    /// too large for the buffer.
+    #[test]
+    fn cord_writer_advance_mut_zero_is_a_no_op() {
+        let mut cord = Cord::new();
+        {
+            let mut writer = CordWriter::new(&mut cord);
+            // SAFETY: zero bytes are claimed initialized.
+            unsafe { writer.advance_mut(0) };
+            writer.put_slice(b"abc");
+            writer.flush();
+            // SAFETY: as above.
+            unsafe { writer.advance_mut(0) };
+            let len = writer.chunk_mut().len();
+            writer.chunk_mut().copy_from_slice(&vec![b'x'; len]);
+            // SAFETY: the whole chunk was just initialized; filling it
+            // flushes the buffer.
+            unsafe { writer.advance_mut(len) };
+            // SAFETY: as above.
+            unsafe { writer.advance_mut(0) };
+            writer.put_slice(&vec![b'y'; 100_000]);
+            // SAFETY: as above.
+            unsafe { writer.advance_mut(0) };
+        }
+        assert_eq!(cord.len(), 3 + writer_chunk_len_for_test() + 100_000);
+        internal::validate(&cord).unwrap();
+    }
+
+    /// The default chunk size of a writer on an empty cord.
+    fn writer_chunk_len_for_test() -> usize {
+        let mut cord = Cord::new();
+        let mut writer = CordWriter::new(&mut cord);
+        writer.put_slice(b"abc");
+        writer.flush();
+        writer.chunk_mut().len()
+    }
+
+    /// GitHub issue #6: the capacity check in `advance_mut` must not wrap
+    /// around on a huge `cnt` once the buffer holds data.
+    #[test]
+    #[should_panic(expected = "exceed the chunk capacity")]
+    fn cord_writer_advance_mut_huge_count_panics() {
+        let mut cord = Cord::new();
+        let mut writer = CordWriter::new(&mut cord);
+        writer.put_slice(b"abc");
+        // SAFETY: never reached: the capacity check panics first.
+        unsafe { writer.advance_mut(usize::MAX) };
+    }
+
+    /// GitHub issue #6: an empty `put_slice` must not take (and then flush
+    /// back) an append buffer, which e.g. turned an inline cord into a flat.
+    #[test]
+    fn cord_writer_empty_put_slice_leaves_the_cord_alone() {
+        let mut cord = Cord::from("abc");
+        {
+            let mut writer = CordWriter::new(&mut cord);
+            writer.put_slice(b"");
+        }
+        assert!(!internal::is_tree(&cord), "{}", internal::dump(&cord, false));
+        assert_eq!(cord, "abc");
+    }
+
+    /// GitHub issue #6: `remaining_mut` must saturate rather than underflow
+    /// once the cord plus the buffered bytes exceed `usize::MAX` (only
+    /// reachable through structural sharing, and only with a 32-bit `usize`
+    /// without gigabytes of memory).
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn cord_writer_remaining_mut_saturates_near_usize_max() {
+        let mut cord = Cord::from(vec![b'x'; 1 << 20]);
+        while cord.len() <= usize::MAX / 2 {
+            let copy = cord.clone();
+            cord.append(copy);
+        }
+        let tail = cord.slice(..usize::MAX - 5 - cord.len());
+        cord.append(tail);
+        let mut writer = CordWriter::new(&mut cord);
+        assert_eq!(writer.remaining_mut(), 5);
+        writer.chunk_mut()[..100].copy_from_slice(&[b'y'; 100]);
+        // SAFETY: the first 100 bytes of the chunk were just initialized.
+        unsafe { writer.advance_mut(100) };
+        assert_eq!(writer.remaining_mut(), 0);
+        // Flushing would (rightly) panic on the length overflow.
+        core::mem::forget(writer);
+    }
+
     #[test]
     fn buf_mut_for_cord_buffer() {
         let mut buffer = CordBuffer::with_capacity(64);

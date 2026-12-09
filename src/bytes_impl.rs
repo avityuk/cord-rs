@@ -200,9 +200,11 @@ impl Drop for CordWriter<'_> {
 unsafe impl BufMut for CordWriter<'_> {
     #[inline]
     fn remaining_mut(&self) -> usize {
+        // Saturating: the buffered bytes can take the total past
+        // `usize::MAX` (flushing them then panics on the length overflow).
         usize::MAX
-            - self.cord.as_deref().map_or(0, Cord::len)
-            - self.buffer.as_ref().map_or(0, CordBuffer::len)
+            .saturating_sub(self.cord.as_deref().map_or(0, Cord::len))
+            .saturating_sub(self.buffer.as_ref().map_or(0, CordBuffer::len))
     }
 
     /// # Safety
@@ -212,14 +214,16 @@ unsafe impl BufMut for CordWriter<'_> {
     /// returned by [`chunk_mut`](bytes::BufMut::chunk_mut).
     #[inline]
     unsafe fn advance_mut(&mut self, cnt: usize) {
+        // A no-op, as for every standard `BufMut`, even when no buffer is
+        // active (a fresh writer, or after a flush).
+        if cnt == 0 {
+            return;
+        }
         let buffer = self.buffer.as_mut().expect("advance_mut without a preceding chunk_mut");
-        let new_len = buffer.len() + cnt;
-        assert!(
-            new_len <= buffer.capacity(),
-            "CordWriter::advance_mut: {cnt} bytes exceed the chunk capacity"
-        );
-        // SAFETY: the caller guarantees the bytes were initialized.
-        unsafe { buffer.set_len(new_len) };
+        assert!(cnt <= buffer.available(), "CordWriter::advance_mut: {cnt} bytes exceed the chunk capacity");
+        // SAFETY: the caller guarantees the bytes were initialized, and
+        // `cnt <= available()` keeps the new length within the capacity.
+        unsafe { buffer.set_len(buffer.len() + cnt) };
         if buffer.available() == 0 {
             self.flush();
         }
@@ -231,6 +235,10 @@ unsafe impl BufMut for CordWriter<'_> {
     }
 
     fn put_slice(&mut self, src: &[u8]) {
+        // Don't take (and later flush back) an append buffer for nothing.
+        if src.is_empty() {
+            return;
+        }
         let buffer = self.buffer_mut();
         if src.len() <= buffer.available() {
             buffer.put_slice(src);
