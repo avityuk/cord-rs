@@ -275,6 +275,20 @@ impl Cord {
             length_overflow();
         }
     }
+
+    /// [`check_length`](Self::check_length) for an owned `input` of length
+    /// `added`, returned back unless it overflows. On overflow `input` is
+    /// dropped *before* panicking: its owner's destructor may itself panic
+    /// (`from_owner`), which during the overflow panic's unwind would abort
+    /// the process; this way such a panic propagates on its own instead.
+    #[inline]
+    fn check_length_of<T>(&self, added: usize, input: T) -> T {
+        if added > usize::MAX - self.len() {
+            drop(input);
+            length_overflow();
+        }
+        input
+    }
 }
 
 // --- Internal representation helpers --------------------------------------
@@ -364,7 +378,7 @@ impl Cord {
     /// existing representation, adopting `tree`'s reference.
     fn append_tree(&mut self, tree: OwnedRep) {
         debug_assert!(tree.len() != 0);
-        self.check_length(tree.len());
+        let tree = self.check_length_of(tree.len(), tree);
         if self.is_tree() {
             let cur = self.data.take_tree().expect("is_tree() checked above");
             // SAFETY: `append`'s raw result carries the reference that
@@ -396,7 +410,7 @@ impl Cord {
     /// existing representation, adopting `tree`'s reference.
     fn prepend_tree(&mut self, tree: OwnedRep) {
         debug_assert!(tree.len() != 0);
-        self.check_length(tree.len());
+        let tree = self.check_length_of(tree.len(), tree);
         if self.is_tree() {
             let cur = self.data.take_tree().expect("is_tree() checked above");
             // SAFETY: see `append_tree`.
@@ -590,11 +604,11 @@ impl Cord {
     }
 
     /// Appends another cord (owned), stealing its tree.
-    pub(crate) fn append_owned_cord(&mut self, mut src: Cord) {
+    pub(crate) fn append_owned_cord(&mut self, src: Cord) {
         if src.is_empty() {
             return;
         }
-        self.check_length(src.len());
+        let mut src = self.check_length_of(src.len(), src);
         if self.is_empty() {
             match src.data.take_tree() {
                 Some(tree) => self.data.set_tree(tree),
@@ -636,11 +650,11 @@ impl Cord {
     }
 
     /// Prepends another cord (owned), stealing its tree.
-    pub(crate) fn prepend_owned_cord(&mut self, mut src: Cord) {
+    pub(crate) fn prepend_owned_cord(&mut self, src: Cord) {
         if src.is_empty() {
             return;
         }
-        self.check_length(src.len());
+        let mut src = self.check_length_of(src.len(), src);
         if let Some(tree) = src.data.take_tree() {
             self.prepend_tree(tree);
             return;
@@ -2318,10 +2332,11 @@ impl Extend<u8> for Cord {
         // panicking `iter` (e.g. a user `Iterator::next` that panics
         // partway through) must not lose the up-to-255 already-consumed
         // bytes sitting in the buffer. `Guard::drop` flushes them on
-        // unwinding. Every flush zeroes `filled` *before* appending, which
-        // also defuses the guard on the happy path: if an append itself
-        // panics (length overflow), the guard must not retry it during
-        // unwinding, where a second panic would abort the process.
+        // unwinding. A panic there would abort the process, so the guard
+        // never overflows: every flush zeroes `filled` *before* appending
+        // (if an append itself panics with a length overflow, the guard must
+        // not retry it), and the guard appends only the bytes that still fit
+        // (a panicking iterator may leave more buffered than that).
         struct Guard<'a> {
             cord: &'a mut Cord,
             buffer: [u8; 256],
@@ -2329,9 +2344,8 @@ impl Extend<u8> for Cord {
         }
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
-                if self.filled > 0 {
-                    self.cord.append_slice(&self.buffer[..self.filled]);
-                }
+                let fits = self.filled.min(usize::MAX - self.cord.len());
+                self.cord.append_slice(&self.buffer[..fits]);
             }
         }
 
