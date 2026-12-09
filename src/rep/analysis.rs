@@ -58,9 +58,11 @@ impl Analysis {
     /// Accounts `size` bytes for `node`. Returns whether `node`'s children
     /// still need to be visited: always, except in `TotalMorePrecise` mode
     /// for a node already counted, whose whole subtree was counted along
-    /// with it. Skipping it keeps the traversal linear in the number of
-    /// distinct nodes; without that, a cord sharing subtrees (e.g. one
-    /// repeatedly appended to itself) took time exponential in its depth.
+    /// with it. Skipping it keeps the number of visits linear in the number
+    /// of distinct nodes (each node has a bounded number of edges), and each
+    /// visit costs one `BTreeSet` insertion, so `O(n log n)` time overall;
+    /// without that, a cord sharing subtrees (e.g. one repeatedly appended
+    /// to itself) took time exponential in its depth.
     #[expect(clippy::cast_precision_loss, reason = "fair share accounting is an approximation by design")]
     fn add(&mut self, size: usize, node: Node<'_>) -> bool {
         #[cfg(test)]
