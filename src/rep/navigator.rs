@@ -526,13 +526,14 @@ impl CordRepBtreeNavigator {
             // and `tree` are always freshly allocated (hence non-null) where
             // wrapped as `NonNull` below.
             let mut height = 0usize;
-            // A sum past `usize::MAX` is necessarily past the end of the
-            // tree: read on as for `usize::MAX`, but remember the overflow,
-            // since on a tree of exactly `usize::MAX` bytes that clamped
-            // request would otherwise end as an exact read.
-            let (mut length, overflowed) = match edge_offset.checked_add(n) {
-                Some(length) => (length, false),
-                None => (usize::MAX, true),
+            // A sum past `usize::MAX` exceeds the bytes left in any tree (a
+            // tree holds at most `usize::MAX` bytes, and `edge_offset` lies
+            // inside the current edge), so it is a read past EOF: re-anchor
+            // on the last edge, as the EOF path below does, without walking
+            // the tree or building a subtree only to free it.
+            let Some(mut length) = edge_offset.checked_add(n) else {
+                self.init_last(self.btree());
+                return ReadResult { tree: None, n: 0 };
             };
             let mut index = self.index[0] as usize;
             let mut node = self.node[0].as_ptr();
@@ -561,7 +562,7 @@ impl CordRepBtreeNavigator {
                         // navigator at the end, so the navigator stays usable.
                         self.init_last(self.btree());
                         subtree.set_end(subtree_end);
-                        if length == 0 && !overflowed {
+                        if length == 0 {
                             return ReadResult { tree: Some(NonNull::new_unchecked(subtree.as_rep())), n: 0 };
                         }
                         unref(subtree.as_rep());
