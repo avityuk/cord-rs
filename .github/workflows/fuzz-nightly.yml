@@ -15,11 +15,12 @@ on:
       fuzz_time:
         description: How long to fuzz each target (any duration cargo-bolero's -T accepts)
         default: 45min
-  # A short run on any pull request that edits this workflow, so a change to
-  # it is tested before the first nightly run.
+  # A short run on any pull request that edits this workflow or the script it
+  # runs, so a change to either is tested before the next nightly run.
   pull_request:
     paths:
       - .github/workflows/fuzz-nightly.yml
+      - scripts/fuzz.sh
 
 # Read-only by default; only the `report` job, which runs only on schedule,
 # can write issues.

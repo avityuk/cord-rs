@@ -186,7 +186,7 @@ cargo install cargo-bolero --locked --no-default-features
 scripts/fuzz.sh                                  # the model test, 10 minutes
 scripts/fuzz.sh cursor_matches_slice_oracle      # another target
 FUZZ_TIME=1h scripts/fuzz.sh                     # longer
-scripts/fuzz.sh cord_matches_vec_oracle -j 4     # 4 workers (logs in fuzz-*.log)
+scripts/fuzz.sh cord_matches_vec_oracle -j 4     # 4 workers at once (logs in fuzz-*.log)
 ```
 
 The fuzzer's working corpus goes to `.fuzz/<target>/corpus/` (git-ignored),
