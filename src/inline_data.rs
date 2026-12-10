@@ -20,21 +20,24 @@ use crate::rep::{CordRep, MAX_INLINE, OwnedRep, RepRef, UniqueRep, small_u8};
 /// that `is_same` relies on.
 const AS_TREE_TAIL: usize = MAX_INLINE + 1 - 8 - core::mem::size_of::<*mut CordRep>();
 
-/// The bytes of a tree value (see `make_tree`) before its pointer is
-/// written: the tag, then zeros. As a single array, rather than `AsTree`'s
-/// separate tag and padding fields, it lets the optimizer keep the first word
-/// of a value built from it whole.
-const TREE_HEADER: [u8; MAX_INLINE + 1] = {
-    let mut bytes = [0; MAX_INLINE + 1];
-    bytes[0] = 1;
-    bytes
-};
+/// Bytes between the tag word and the rep pointer: none on 64-bit targets,
+/// 4 on 32-bit ones, so the rep pointer sits at byte 8 on every target.
+const AS_TREE_PAD: usize = 8 - core::mem::size_of::<usize>();
+
+/// The tag word of a tree: `1` in byte 0 (the tag byte read by
+/// [`InlineData::tag`]), zero in the rest of the word, on any endianness.
+const AS_TREE_TAG: usize = 1usize.to_le();
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct AsTree {
-    tag: u8,
-    _pad: [u8; 7],
+    /// [`AS_TREE_TAG`]: the tag byte and the padding after it, written as
+    /// one word so that `make_tree` stores it whole (like Abseil's
+    /// `cordz_info` word). Byte-sized pieces at mixed offsets cannot be
+    /// store-forwarded to a 16-byte load of the value right after (a move),
+    /// which then stalls.
+    tag: usize,
+    _pad: [u8; AS_TREE_PAD],
     rep: *mut CordRep,
     _tail: [u8; AS_TREE_TAIL],
 }
@@ -49,6 +52,7 @@ pub(crate) union InlineData {
 
 const _: () = assert!(core::mem::size_of::<InlineData>() == MAX_INLINE + 1);
 const _: () = assert!(core::mem::size_of::<AsTree>() == MAX_INLINE + 1);
+const _: () = assert!(core::mem::offset_of!(AsTree, rep) == 8);
 
 /// The checked, safe view of an [`InlineData`]'s union: the result of
 /// [`InlineData::view`].
@@ -116,7 +120,7 @@ impl InlineData {
     #[inline]
     fn make_tree(&mut self, rep: *mut CordRep) {
         debug_assert!(!rep.is_null());
-        self.tree = AsTree { tag: 1, _pad: [0; 7], rep, _tail: [0; AS_TREE_TAIL] };
+        self.tree = AsTree { tag: AS_TREE_TAG, _pad: [0; AS_TREE_PAD], rep, _tail: [0; AS_TREE_TAIL] };
     }
 
     /// Adopts `rep` as this value's tree, overwriting whatever was here
@@ -202,8 +206,10 @@ impl InlineData {
 
     /// O(1) copy of this value: a bitwise copy which, when a tree is held,
     /// first takes one additional reference on it. The clone fast path: one
-    /// tag test, at most one atomic increment, one 16-byte copy — no
-    /// [`view`](Self::view) dispatch (which materializes the inline slice).
+    /// tag test, then either one 16-byte copy (inline) or one atomic
+    /// increment and a tree value rebuilt from the tag word and the pointer
+    /// loaded before the increment (tree) — no [`view`](Self::view) dispatch
+    /// (which materializes the inline slice).
     #[inline]
     pub(crate) fn clone_with_ref(&self) -> Self {
         if self.is_tree() {
@@ -215,11 +221,11 @@ impl InlineData {
             // Abseil's `InlineRep` copy constructor does: copying `*self`
             // here would read it again after the atomic, and x86 cannot
             // perform a load ahead of a locked instruction. Every tree value
-            // is what `make_tree` writes (the tag, zeros, the pointer), so
-            // this is the same 16 bytes as `*self`.
-            let mut copy = Self { bytes: TREE_HEADER };
-            copy.tree.rep = rep;
-            return copy;
+            // is what `make_tree` writes (the tag word, zeros, the pointer),
+            // so this is the same 16 bytes as `*self`.
+            return Self {
+                tree: AsTree { tag: AS_TREE_TAG, _pad: [0; AS_TREE_PAD], rep, _tail: [0; AS_TREE_TAIL] },
+            };
         }
         *self
     }

@@ -191,6 +191,33 @@ fn indexing_walks_external_and_inline_chunks() {
     }
 }
 
+/// `cord[i]` at every index of each non-btree root `Index` dispatches on: a
+/// flat, an external, and a substring of each.
+#[test]
+fn indexing_every_byte_of_each_root_representation() {
+    let bytes: Vec<u8> = (0..200usize).map(|i| (i * 31 % 251) as u8).collect();
+    let mut padded = vec![b'<'];
+    padded.extend_from_slice(&bytes);
+    padded.push(b'>');
+    let flat = Cord::copy_from_slice(&bytes);
+    let external = internal::make_external(&bytes);
+    let flat_substring = internal::make_substring(&Cord::copy_from_slice(&padded), 1, bytes.len());
+    let external_substring = internal::make_substring(&internal::make_external(&padded), 1, bytes.len());
+    assert!(internal::is_flat(&flat));
+    assert!(internal::is_external(&external));
+    assert!(internal::is_substring(&flat_substring) && internal::is_substring(&external_substring));
+    for (shape, cord) in [
+        ("flat", flat),
+        ("external", external),
+        ("flat substring", flat_substring),
+        ("external substring", external_substring),
+    ] {
+        for (i, &b) in bytes.iter().enumerate() {
+            assert_eq!(cord[i], b, "{shape}: index {i}");
+        }
+    }
+}
+
 #[test]
 fn slice_and_get_over_a_multi_chunk_cord() {
     let len: u32 = if cfg!(miri) { 6_000 } else { 50_000 };
