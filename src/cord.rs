@@ -763,6 +763,34 @@ impl Cord {
         }
     }
 
+    /// Locates the last flat or external chunk without initializing an
+    /// iterator, by descending the back edge of each btree level. Returns
+    /// empty for an empty cord.
+    #[inline]
+    pub(crate) fn last_chunk(&self) -> &[u8] {
+        let Some(node) = self.tree_ref() else {
+            return self.data.inline_slice();
+        };
+        if !node.is_btree() {
+            // FLAT, EXTERNAL or a SUBSTRING thereof: all are data edges.
+            // SAFETY: see the comment above.
+            return unsafe { node.data() };
+        }
+        // SAFETY: tag checked on the line above.
+        let mut tree = unsafe { node.btree_unchecked() };
+        let mut height = tree.height();
+        while height > 0 {
+            height -= 1;
+            // SAFETY: as in `first_chunk`: a well-formed non-leaf node is
+            // never empty and its back edge is a btree node of one lesser
+            // height.
+            tree = unsafe { tree.edge_at::<{ rep::btree::BACK }>().btree_unchecked() };
+        }
+        // SAFETY: `tree` is a non-empty leaf, so its back edge is a data
+        // edge (FLAT, EXTERNAL or SUBSTRING) kept alive by the tree.
+        unsafe { tree.edge_at::<{ rep::btree::BACK }>().data() }
+    }
+
     /// Locates the first flat or external chunk without initializing an
     /// iterator. Returns empty for an empty cord.
     pub(crate) fn first_chunk(&self) -> &[u8] {
@@ -1670,20 +1698,44 @@ impl Cord {
 
     /// Returns `true` if the cord ends with `suffix`.
     ///
-    /// Compares through chunk cursors without flattening or allocating.
+    /// Compares through chunk cursors without flattening or allocating. A
+    /// suffix that fits in the last chunk is compared there directly, and
+    /// chunks that `self` and a `Cord` suffix share (at the same address)
+    /// are not compared byte by byte.
     pub fn ends_with<S: CordLike + ?Sized>(&self, suffix: &S) -> bool {
         let my_size = self.len();
         let suffix_size = suffix.len();
         if my_size < suffix_size {
             return false;
         }
+        // Most suffixes fit in the last chunk: compare there directly,
+        // without setting up a navigation stack. A suffix longer than any
+        // flat could only fit in a large external chunk, so skip the
+        // descent for it; the forward walk below is correct either way.
+        let last = if suffix_size <= MAX_FLAT_LENGTH { self.last_chunk() } else { &[] };
+        let single = suffix.single_chunk();
+        if let Some(chunk) = single
+            && chunk.len() <= last.len()
+        {
+            // A suffix sliced from this same chunk starts at the same
+            // address: equal without reading a byte.
+            let tail = &last[last.len() - chunk.len()..];
+            return tail.as_ptr() == chunk.as_ptr() || tail == chunk;
+        }
+        if let Some(suffix_cord) = suffix.as_cord()
+            && self.data.is_same(&suffix_cord.data)
+        {
+            return true;
+        }
+        // Each branch keeps its own cursor: merging the two into one
+        // variable makes the compiler copy the whole cursor between them.
+        if suffix_size <= last.len() {
+            let mut position = ForwardChunks::single(&last[last.len() - suffix_size..]);
+            return is_suffix_at(&mut position, single, suffix);
+        }
         let mut position = ForwardChunks::new(self);
         position.advance_bytes(my_size - suffix_size);
-        if let Some(chunk) = suffix.single_chunk() {
-            is_subcord_at(&mut position, core::iter::once(chunk))
-        } else {
-            is_subcord_at(&mut position, suffix.chunks())
-        }
+        is_suffix_at(&mut position, single, suffix)
     }
 
     /// Compares the cord with `rhs` lexicographically as sequences of
@@ -1897,6 +1949,19 @@ fn is_slice_at(mut position: Cursor<'_>, mut needle: &[u8]) -> bool {
     }
 }
 
+/// `is_subcord_at` over `suffix`, through its single chunk if it has one.
+#[inline]
+fn is_suffix_at<S: CordLike + ?Sized>(
+    position: &mut ForwardChunks<'_>,
+    single: Option<&[u8]>,
+    suffix: &S,
+) -> bool {
+    match single {
+        Some(chunk) => is_subcord_at(position, core::iter::once(chunk)),
+        None => is_subcord_at(position, suffix.chunks()),
+    }
+}
+
 /// Whether the bytes at `haystack` start with the chunks of `needle`,
 /// consuming matching bytes directly. The haystack position after `false` is
 /// unspecified; callers must pass a disposable chunk position. `haystack` is
@@ -1915,7 +1980,9 @@ fn is_subcord_at<'a>(haystack: &mut ForwardChunks<'_>, needle: impl Iterator<Ite
                 return false;
             }
             let n = haystack_chunk.len().min(needle_chunk.len());
-            if haystack_chunk[..n] != needle_chunk[..n] {
+            // Pieces at the same address are the same bytes: the two cords
+            // share a chunk, so there is nothing to compare.
+            if haystack_chunk.as_ptr() != needle_chunk.as_ptr() && haystack_chunk[..n] != needle_chunk[..n] {
                 return false;
             }
             haystack.advance_bytes(n);

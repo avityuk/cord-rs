@@ -165,6 +165,143 @@ fn ends_with_fragmented_suffix() {
     assert!(!haystack.ends_with(&mismatch_first));
 }
 
+/// Haystack shapes for the `ends_with` model tests: every representation
+/// `ends_with` walks backwards through differently (inline, flat, external,
+/// substring, shallow and deep btrees with uneven chunks).
+fn ends_with_haystacks(bytes: &[u8]) -> Vec<(&'static str, Cord)> {
+    let mut deep = Cord::new();
+    for piece in bytes.chunks(1) {
+        // Single-byte externals never coalesce, so the tree stays tall.
+        let mut tmp = internal::make_external(piece);
+        tmp.prepend(&deep);
+        deep = tmp;
+    }
+    let uneven = {
+        let mut cord = Cord::new();
+        let mut rest = bytes;
+        let mut n = 1;
+        while !rest.is_empty() {
+            let k = n.min(rest.len());
+            cord.append(internal::make_external(&rest[..k]));
+            rest = &rest[k..];
+            n = n % 37 + 3;
+        }
+        cord
+    };
+    let external = internal::make_external(bytes);
+    let mut out = vec![
+        ("flat", Cord::copy_from_slice(bytes)),
+        ("external", external.clone()),
+        ("fragmented_7", common::make_fragmented_cord(bytes.chunks(7))),
+        ("fragmented_uneven", uneven),
+        ("deep", deep),
+    ];
+    if bytes.len() > 2 {
+        // A substring keeps one byte on each side out of view.
+        let mut padded = vec![b'<'];
+        padded.extend_from_slice(bytes);
+        padded.push(b'>');
+        out.push(("substring", internal::make_substring(&internal::make_external(&padded), 1, bytes.len())));
+    }
+    if bytes.len() <= 15 {
+        out.push(("inline", Cord::from(bytes)));
+    }
+    out
+}
+
+/// `ends_with` agrees with `<[u8]>::ends_with` for every suffix length of
+/// every haystack shape, with the suffix given as a slice, an independent
+/// fragmented cord, and a cord sharing the haystack's own chunks, and with
+/// a one-byte mismatch planted at every position of the suffix.
+#[test]
+fn ends_with_matches_slice_model_for_every_shape_and_length() {
+    // Every length and mismatch position up to 40 bytes; a sample of
+    // boundary-straddling ones beyond that keeps the test fast under Miri.
+    let sample = |n: usize| -> Vec<usize> {
+        if n <= 40 {
+            (0..n).collect()
+        } else {
+            [0, 1, 2, 14, 15, 16, 99, 100, 101, n / 2, n - 2, n - 1].into_iter().filter(|&i| i < n).collect()
+        }
+    };
+    for len in [0usize, 1, 5, 15, 16, 40, 300] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+        for (shape, haystack) in ends_with_haystacks(&bytes) {
+            assert_eq!(haystack.to_vec(), bytes, "{shape}");
+            let mut lengths = sample(len);
+            lengths.push(len);
+            for k in lengths {
+                let suffix = &bytes[len - k..];
+                assert!(haystack.ends_with(suffix), "{shape} len {len}: slice suffix of {k}");
+                let fragmented = common::make_fragmented_cord(suffix.chunks(3));
+                assert!(haystack.ends_with(&fragmented), "{shape} len {len}: fragmented suffix of {k}");
+                let shared = haystack.slice(len - k..);
+                assert!(haystack.ends_with(&shared), "{shape} len {len}: shared suffix of {k}");
+                for i in sample(k) {
+                    let mut bad = suffix.to_vec();
+                    bad[i] ^= 0x80;
+                    assert!(!haystack.ends_with(&bad[..]), "{shape} len {len}: slice mismatch at {i} of {k}");
+                    let bad_cord = common::make_fragmented_cord(bad.chunks(5));
+                    assert!(!haystack.ends_with(&bad_cord), "{shape} len {len}: cord mismatch at {i} of {k}");
+                }
+            }
+            // Longer than the haystack.
+            let longer = vec![0u8; len + 1];
+            assert!(!haystack.ends_with(&longer[..]), "{shape} len {len}: longer");
+        }
+    }
+}
+
+/// A suffix that shares the haystack's chunks before and after a single
+/// replaced byte: the same-address shortcut must skip only the shared
+/// pieces and still find the one differing byte between them.
+#[test]
+fn ends_with_shared_chunks_around_a_mismatch() {
+    let bytes: Vec<u8> = (0..4000).map(|i| (i * 31 % 251) as u8).collect();
+    let haystack = common::make_fragmented_cord(bytes.chunks(100));
+    for at in [0usize, 1, 99, 100, 1234, 3998, 3999] {
+        for start in [0usize, 500, at.saturating_sub(1)] {
+            if start > at {
+                continue;
+            }
+            let mut suffix = haystack.slice(start..at);
+            suffix.append(&[bytes[at] ^ 1][..]);
+            suffix.append(haystack.slice(at + 1..));
+            assert_eq!(suffix.len(), bytes.len() - start);
+            assert!(!haystack.ends_with(&suffix), "mismatch at {at}, suffix from {start}");
+            // The same construction without the change matches.
+            let mut same = haystack.slice(start..at);
+            same.append(haystack.slice(at..));
+            assert!(haystack.ends_with(&same), "no mismatch, split at {at}, suffix from {start}");
+        }
+    }
+}
+
+/// Suffixes sliced from the cord's own last chunk take the last-chunk fast
+/// path, which compares addresses before bytes: a slice at the very end is
+/// shared, a slice one byte earlier sits in the same chunk at a different
+/// address, and a copy has the same bytes elsewhere.
+#[test]
+fn ends_with_suffix_within_the_last_chunk() {
+    let bytes: Vec<u8> = (0..4000).map(|i| (i * 31 % 251) as u8).collect();
+    let haystack = common::make_fragmented_cord(bytes.chunks(1000));
+    let n = bytes.len();
+    for k in [0usize, 1, 2, 500, 999, 1000] {
+        let shared = haystack.slice(n - k..);
+        assert!(k == 0 || shared.chunks().count() == 1, "k = {k}");
+        assert!(haystack.ends_with(&shared), "shared, k = {k}");
+        assert!(haystack.ends_with(&Cord::from(&bytes[n - k..])), "copy, k = {k}");
+        if k < 1000 {
+            let shifted = haystack.slice(n - k - 1..n - 1);
+            assert_eq!(
+                haystack.ends_with(&shifted),
+                bytes.ends_with(&bytes[n - k - 1..n - 1]),
+                "shifted, k = {k}"
+            );
+        }
+    }
+}
+
 /// A fragmented `find` match that lands flush against the very end of a
 /// fragmented haystack: the needle's last byte and the haystack's last byte
 /// coincide, so `is_subcord_at` consumes both cursors down to nothing in
