@@ -818,6 +818,24 @@ fn truncate_keeps_the_prefix_when_a_discarded_owner_panics() {
 }
 
 #[test]
+fn make_contiguous_keeps_contents_when_a_released_owner_panics() {
+    // Regression test for GitHub issue #22: `make_contiguous` released the
+    // old tree before installing the flattened copy, so a panicking owner
+    // destructor left the cord empty.
+    let mut cord = Cord::from_owner(PanicOnDrop(vec![1; 600]));
+    cord.append(vec![2u8; 600]);
+    let mut expected = vec![1u8; 600];
+    expected.extend_from_slice(&[2u8; 600]);
+    assert!(cord.as_contiguous().is_none());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cord.make_contiguous();
+    }));
+    assert!(result.is_err(), "the owner's panic propagates");
+    common::check(&cord, &expected);
+    assert!(cord.as_contiguous().is_some(), "the flattened copy was installed");
+}
+
+#[test]
 fn dropping_a_tree_with_a_panicking_owner_releases_everything_else() {
     // A panicking owner destructor propagates out of `drop`, but the rest of
     // the tree (siblings, parents, other owners) is still released, as `Vec`

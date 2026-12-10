@@ -815,8 +815,12 @@ impl Cord {
             // is adopted by `OwnedRep`.
             unsafe { OwnedRep::from_raw(CordRepExternal::create_global(buffer)) }
         };
-        self.data.take_tree(); // Drops (unrefs) the old tree.
+        // Install the copy before releasing the old tree: releasing it may
+        // run a `from_owner` destructor, and if that panics the cord must
+        // still hold its contents rather than be left empty.
+        let old = self.data.take_tree();
         self.data.set_tree(new_tree);
+        drop(old);
     }
 
     /// Copies all bytes to `dst`, which must have room for `self.len()`
