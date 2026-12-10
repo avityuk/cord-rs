@@ -388,6 +388,11 @@ impl CordRepBtreeNavigator {
     /// Same navigator-validity contract as [`current`](Self::current).
     /// Callers must additionally ensure `self.index[0] ==
     /// self.node[0].begin()` (i.e. the leaf is exhausted backward).
+    ///
+    /// Kept out of line so that [`previous`](Self::previous), whose common
+    /// step stays within the current leaf, is small enough to inline into
+    /// backward walks.
+    #[inline(never)]
     unsafe fn previous_up(&mut self) -> *mut CordRep {
         unsafe {
             // SAFETY: the contract above guarantees every node on the current
