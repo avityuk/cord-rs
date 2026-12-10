@@ -33,8 +33,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    outputs:
-      published: ${{ steps.published.outputs.already }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,37 +53,10 @@ jobs:
             exit 1
           fi
 
-      # A version already on crates.io is fine only when it was published from
-      # this very commit (a re-run after the GitHub-release step failed);
-      # `.cargo_vcs_info.json` in the published package records that commit.
-      # Anything else is a version collision: crates.io never replaces a
-      # published version, so release the next one instead.
-      - name: Check whether this version is already on crates.io
-        id: published
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          ua='cord-rs release workflow (https://github.com/avityuk/cord-rs)'
-          code="$(curl -sS -o /dev/null -w '%{http_code}' -A "$ua" \
-            "https://crates.io/api/v1/crates/cord-rs/$version")"
-          case "$code" in
-            404) echo "already=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
-            200) ;;
-            *) echo "::error::unexpected crates.io response $code"; exit 1 ;;
-          esac
-          curl -sSfL -A "$ua" -o "$RUNNER_TEMP/published.crate" \
-            "https://crates.io/api/v1/crates/cord-rs/$version/download"
-          if ! vcs="$(tar -xzOf "$RUNNER_TEMP/published.crate" "cord-rs-$version/.cargo_vcs_info.json")"; then
-            echo "::error::cord-rs $version is already on crates.io, with no record of its commit"
-            exit 1
-          fi
-          sha="$(jq -r '.git.sha1' <<<"$vcs")"
-          dirty="$(jq -r '.git.dirty // false' <<<"$vcs")"
-          if [ "$sha" != "$GITHUB_SHA" ] || [ "$dirty" != false ]; then
-            echo "::error::cord-rs $version is already on crates.io, published from $sha (dirty: $dirty), not $GITHUB_SHA; release the next version instead"
-            exit 1
-          fi
-          echo "cord-rs $version is already on crates.io from $GITHUB_SHA; only the GitHub release is left"
-          echo "already=true" >> "$GITHUB_OUTPUT"
+      # Fails early on a version collision (see the script). `publish` checks
+      # again, since "Re-run failed jobs" reuses this job's results.
+      - name: Version not already on crates.io from another commit
+        run: .github/scripts/crates-io-published.sh
 
       # The tagged commit must have passed the full CI (tests, Miri,
       # sanitizers, fuzzing) as a push to main. Waits while that run is still
@@ -133,12 +104,19 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
 
+      # Checked here rather than taken from `verify`: "Re-run failed jobs"
+      # reruns only this job and reuses verify's original outputs, so after
+      # a failed GitHub-release step they would still say "not published".
+      - name: Check whether this version is already on crates.io
+        id: published
+        run: .github/scripts/crates-io-published.sh
+
       - uses: rust-lang/crates-io-auth-action@v1
-        if: needs.verify.outputs.published == 'false'
+        if: steps.published.outputs.already == 'false'
         id: auth
-      # Skipped on a re-run after the crate was published (see verify).
+      # Skipped on a re-run after the crate was published.
       - run: cargo publish --locked
-        if: needs.verify.outputs.published == 'false'
+        if: steps.published.outputs.already == 'false'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
