@@ -1,0 +1,134 @@
+name: Release
+
+# Publishes to crates.io when a `vX.Y.Z` tag is pushed (see "Releasing" in
+# CONTRIBUTING.md). There is no stored crates.io token: the publish job gets a
+# short-lived one through crates.io trusted publishing, which is configured
+# for this repository, this workflow file and the `release` environment.
+on:
+  push:
+    tags: ['v*']
+
+# Read-only by default; only the `publish` job can mint a crates.io token and
+# create the GitHub release.
+permissions:
+  contents: read
+
+# Never run two releases at once, and never cancel one half-way.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    # Most of this is waiting for CI on the tagged commit (Miri alone is
+    # ~50 minutes) when the tag is pushed right after the merge.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tag matches Cargo.toml and is on main
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "cord-rs") | .version')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main; tag a commit that is"
+            exit 1
+          fi
+
+      # The tagged commit must have passed the full CI (tests, Miri,
+      # sanitizers, fuzzing) as a push to main. Waits while that run is still
+      # going; fails if it failed or never ran.
+      - name: CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          for _ in $(seq 100); do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" \
+              --jq '.workflow_runs | sort_by(.created_at) | last | "\(.status) \(.conclusion) \(.html_url)"')"
+            case "$run" in
+              "completed success "*) echo "CI passed: ${run##* }"; exit 0 ;;
+              completed\ *) echo "::error::CI did not pass on $GITHUB_SHA: $run"; exit 1 ;;
+              ""|null*) echo "No CI run for $GITHUB_SHA on main yet" ;;
+              *) echo "Waiting for CI: $run" ;;
+            esac
+            sleep 60
+          done
+          echo "::error::gave up waiting for CI on $GITHUB_SHA"
+          exit 1
+
+      # Compares the public API against the latest version on crates.io:
+      # fails if the version bump is too small for the changes (a breaking
+      # change needs 0.1.x -> 0.2.0 while below 1.0).
+      - uses: taiki-e/install-action@cargo-semver-checks
+      - run: cargo semver-checks check-release
+
+      - run: cargo publish --dry-run --locked
+
+  publish:
+    name: publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Must match the environment in the crate's trusted-publishing settings.
+    environment: release
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # trusted publishing (OIDC token for crates.io)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Lets "Re-run failed jobs" finish a release whose GitHub-release step
+      # failed after the crate was already published.
+      - name: Check whether this version is already on crates.io
+        id: published
+        run: |
+          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -A 'cord-rs release workflow (https://github.com/avityuk/cord-rs)' \
+            "https://crates.io/api/v1/crates/cord-rs/${GITHUB_REF_NAME#v}")"
+          echo "HTTP $code"
+          case "$code" in
+            200) echo "already=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "already=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::unexpected crates.io response $code"; exit 1 ;;
+          esac
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.published.outputs.already == 'false'
+        id: auth
+      - run: cargo publish --locked
+        if: steps.published.outputs.already == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
+          prerelease=()
+          case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes "${prerelease[@]}"

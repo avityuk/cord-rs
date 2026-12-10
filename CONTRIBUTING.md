@@ -227,6 +227,10 @@ A failure from the random run prints the shrunk input and a
 - `fuzz`: `scripts/fuzz.sh` for 5 minutes per target (one job each), starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact. The longer nightly runs are in `fuzz-nightly.yml` (see Fuzzing).
 - `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly, plus a step running the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs under Miri for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. Required, like every other job.
 
+`.github/workflows/release.yml` publishes a release when a version tag is
+pushed (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
+every night (see Fuzzing).
+
 ## Conventions
 
 - **Preserve properties, not exact tree shape.** Rep functions taking a rep
@@ -374,10 +378,10 @@ A failure from the random run prints the shrunk input and a
 ## Before a release
 
 Manual, occasional checks — not part of day-to-day `scripts/check.sh`, and
-the tools aren't installed by default:
+the tools aren't installed by default. The release workflow runs
+`cargo semver-checks check-release` and `cargo publish --dry-run` itself, so
+these are the rest:
 
-- `cargo semver-checks check-release` — diff the public API against the
-  previous published version for accidental breakage.
 - `cargo public-api diff` — review the public surface for anything that
   shouldn't have changed.
 - `cargo +nightly minimal-versions check --all-features` (or
@@ -386,11 +390,33 @@ the tools aren't installed by default:
   floors actually build.
 - `cargo package --list` — compare the packaged file list against the
   `include` allowlist in `Cargo.toml`.
-- `cargo publish --dry-run` — a final packaging sanity check.
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml`; update the README if the API changed.
-2. `scripts/check.sh && scripts/miri.sh && scripts/sanitize.sh`.
-3. `cargo publish --dry-run`, then `cargo publish`.
-4. Tag: `git tag -a vX.Y.Z -m "cord-rs X.Y.Z" && git push --tags`.
+Publishing is done by `.github/workflows/release.yml` when a `vX.Y.Z` tag is
+pushed. There is no crates.io token to keep: the workflow gets a short-lived
+one through crates.io trusted publishing, which the crate's settings on
+crates.io allow only for this repository, `release.yml` and the `release`
+environment.
+
+1. In a pull request, bump `version` in `Cargo.toml` (below 1.0, a breaking
+   change means 0.1.x → 0.2.0), update the README if the API changed, and run
+   `scripts/check.sh` so `ci/no_std_bin/Cargo.lock` picks up the new version.
+2. Merge it, then tag the merge commit on main and push the tag:
+   `git tag -a vX.Y.Z -m "cord-rs X.Y.Z" && git push origin vX.Y.Z`.
+   There is no need to wait for CI first.
+3. The workflow's `verify` job checks that the tag matches `Cargo.toml` and
+   is on main, waits for the full CI run on that commit to pass (Miri and the
+   sanitizers included), then runs `cargo semver-checks check-release`
+   against the latest crates.io version and `cargo publish --dry-run`. Only
+   then does the `publish` job run `cargo publish` and create the GitHub
+   release, with notes generated from the merged pull requests (marked as a
+   pre-release for a tag like `v0.2.0-rc.1`).
+
+If `verify` fails, nothing was published: fix it on main, then move the tag
+(`git tag -fa vX.Y.Z -m ... <commit> && git push -f origin vX.Y.Z`) or bump
+to the next version. If `publish` fails after the crate is on crates.io,
+"Re-run failed jobs" skips the publish and finishes the GitHub release.
+crates.io versions can't be deleted or overwritten, only yanked
+(`cargo yank --version X.Y.Z`), so a broken release is fixed by publishing
+the next one.
