@@ -153,8 +153,9 @@ impl InlineData {
         // The value is two little-endian words: `w0` (bytes 0..8) holds the
         // tag (`size << 1`, see `set_inline_size`) and `data[..7]`, `w1`
         // (bytes 8..16) holds `data[7..]`, both zero above byte `n`. Every
-        // shift stays below 64 bits: a variable u128 shift would compile to
-        // a shld/shl/cmov sequence. `lo` is the little-endian value of the
+        // variable shift stays below 64 bits: a variable u128 shift would
+        // compile to a shld/shl/cmov sequence (the final `w1 << 64` that
+        // joins the words is by a constant). `lo` is the little-endian value of the
         // first bytes of `data` (its top byte, `data[7]`, is shifted out of
         // `w0` and lands in `w1` instead). The two loads overlap when `n`
         // is not a power of two; overlapping bytes are equal, so OR-ing
