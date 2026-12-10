@@ -319,6 +319,13 @@ fn bench_slice(c: &mut Criterion) {
     let tree = fragmented(1 << 20, 1000);
     g.bench_function("flat_middle", |b| b.iter(|| black_box(&flat).slice(1000..3000)));
     g.bench_function("btree_small_inline", |b| b.iter(|| black_box(&tree).slice(500_000..500_010)));
+    // The same through a single flat, and a small slice that straddles two
+    // chunks (a 1000-byte boundary of `fine`).
+    g.bench_function("flat_small_inline", |b| b.iter(|| black_box(&flat).slice(1000..1010)));
+    let fine = fragmented_external(&data(64 << 10), 1000);
+    g.bench_function("btree_small_inline_across_chunks", |b| {
+        b.iter(|| black_box(&fine).slice(31_995..32_005));
+    });
     g.bench_function("btree_middle_64KiB", |b| {
         b.iter(|| black_box(&tree).slice(500_000..(500_000 + (64 << 10))));
     });
@@ -391,6 +398,7 @@ fn bench_compare(c: &mut Criterion) {
     // 0351c79 (the `is_same` shared-pointer check added ahead of the
     // existing inline fast path costs a little extra for cords that were
     // never going to be `is_same` anyway).
+    g.bench_function("cmp_fragmented_vs_fragmented", |b| b.iter(|| black_box(&a).cmp(black_box(&b_same))));
     let inline_a = Cord::from("inline cord a");
     let inline_b = Cord::from("inline cord b");
     g.bench_function("cmp_inline_vs_inline", |b| {

@@ -853,6 +853,13 @@ impl<'a> BtreeRef<'a> {
         unsafe { self.ptr.as_ptr().begin() }
     }
 
+    /// This node's `end` cursor (one past the index of the last live edge).
+    #[inline]
+    pub(crate) fn end(self) -> usize {
+        // SAFETY: see `height`.
+        unsafe { self.ptr.as_ptr().end() }
+    }
+
     /// The edge at `index`, borrowed for `'a`.
     ///
     /// # Safety
