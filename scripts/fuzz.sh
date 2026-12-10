@@ -33,15 +33,21 @@ fi
 # libFuzzer runs `-jobs=N` on at most min(N, cores/2) workers at a time, each
 # job for the whole FUZZ_TIME, so `--jobs 4` on a 4-core machine would run two
 # rounds back to back and take twice as long. Make N jobs mean N workers at
-# once.
-workers=()
-args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do
-  case ${args[i]} in
-    -j | --jobs) workers=(--engine-args="-workers=${args[i + 1]:-}") ;;
-    -j=* | --jobs=*) workers=(--engine-args="-workers=${args[i]#*=}") ;;
+# once, for every spelling (-j 4, -j4, -j=4, --jobs 4, --jobs=4). No arrays:
+# with `set -u`, macOS's Bash 3.2 treats an empty one as unset.
+workers=
+prev=
+for arg in "$@"; do
+  case $prev in -j | --jobs) workers=$arg ;; esac
+  case $arg in
+    -j=* | --jobs=*) workers=${arg#*=} ;;
+    -j?*) workers=${arg#-j} ;;
   esac
+  prev=$arg
 done
+if [[ -n $workers ]]; then
+  set -- "$@" --engine-args="-workers=$workers"
+fi
 # 16 KiB matches MAX_INPUT_LEN in tests/bolero_support/mod.rs: the most a
 # single input can draw from the generator.
 cargo +nightly bolero test "$target" \
@@ -49,5 +55,4 @@ cargo +nightly bolero test "$target" \
   --max-input-length 16384 \
   --corpus-dir ".fuzz/$target/corpus" \
   -T "${FUZZ_TIME:-10min}" \
-  "${workers[@]}" \
   "$@"
