@@ -6,7 +6,7 @@
 
 use core::ptr::NonNull;
 
-use super::btree::{BACK, BtreePtr, CordRepBtree, FRONT, MAX_CAPACITY, MAX_DEPTH, MAX_HEIGHT, as_btree};
+use super::btree::{BACK, BtreePtr, CordRepBtree, FRONT, MAX_DEPTH, MAX_HEIGHT, as_btree};
 use super::{CordRep, RepPtr, is_data_edge, ref_rep, small_u8, substring_impl, unref};
 
 // `Option<NonNull<T>>` is niche-optimized to the same size as `*mut T`
@@ -75,31 +75,10 @@ unsafe fn substring_from(rep: *mut CordRep, offset: usize) -> *mut CordRep {
     unsafe { substring(rep, offset, rep.length() - offset) }
 }
 
-/// `node.edge(index)`, without the bounds check against the `edges` array.
-///
-/// # Safety
-///
-/// Same contract as [`BtreePtr::edge`]: `node` is a live, well-formed btree
-/// node and `node.begin() <= index < node.end()`. Well-formedness gives
-/// `end() <= capacity() == MAX_CAPACITY`, so `index < MAX_CAPACITY` and the
-/// array read cannot go out of bounds.
-#[inline]
-unsafe fn edge_unchecked(node: *mut CordRepBtree, index: usize) -> *mut CordRep {
-    unsafe {
-        // SAFETY: `index < node.end() <= MAX_CAPACITY` per the contract above.
-        core::hint::assert_unchecked(index < MAX_CAPACITY);
-        node.edge(index)
-    }
-}
-
 /// See the [module documentation](self).
 #[derive(Clone, Copy)]
 pub(crate) struct CordRepBtreeNavigator {
-    /// Height of the current tree, or `None` if empty. Always `<=
-    /// MAX_HEIGHT` (so `< MAX_DEPTH`) when `Some`: every method that sets it
-    /// takes the height of a tree whose contract requires `height() <=
-    /// MAX_HEIGHT`, and the unchecked path indexing in
-    /// [`previous_up`](Self::previous_up) relies on that bound.
+    /// Height of the current tree, or `None` if empty.
     height: Option<usize>,
     /// Path to the current data edge: `node[0].edge(index[0])`. Undefined
     /// until initialized (`height >= 0`).
@@ -219,29 +198,23 @@ impl CordRepBtreeNavigator {
             // within a live child node because every non-leaf edge of a valid
             // btree points to a live child of one lesser height. `tree` (and
             // every node reached while descending) is non-null per the same
-            // contract, so wrapping it as `NonNull` is sound. Each `index` is
-            // a node's front or back edge, in `[begin(), end())` as a btree
-            // node is never empty, as `edge_unchecked` requires.
+            // contract, so wrapping it as `NonNull` is sound.
             debug_assert!(!tree.is_null());
             debug_assert!(tree.size() > 0);
             debug_assert!(tree.height() <= MAX_HEIGHT);
             let mut height = tree.height();
-            // SAFETY: `height() <= MAX_HEIGHT` is part of this fn's contract
-            // (asserted above in debug builds). Stating it lets the optimizer
-            // drop the bounds check on `self.node[height]` below.
-            core::hint::assert_unchecked(height <= MAX_HEIGHT);
             self.height = Some(height);
             let mut index = tree.index::<IS_BACK>();
             self.node[height] = NonNull::new_unchecked(tree);
             self.index[height] = small_u8(index);
             while height > 0 {
                 height -= 1;
-                tree = as_btree(edge_unchecked(tree, index));
+                tree = as_btree(tree.edge(index));
                 self.node[height] = NonNull::new_unchecked(tree);
                 index = tree.index::<IS_BACK>();
                 self.index[height] = small_u8(index);
             }
-            edge_unchecked(self.node[0].as_ptr(), index)
+            self.node[0].as_ptr().edge(index)
         }
     }
 
@@ -348,10 +321,6 @@ impl CordRepBtreeNavigator {
     /// Navigates to the previous data edge, or returns null (leaving the
     /// position unchanged) at the beginning.
     ///
-    /// Only the step within the current leaf is inlined; climbing to an
-    /// earlier leaf is the out-of-line [`previous_up`](Self::previous_up),
-    /// so callers walking backward keep this fast path in their own loop.
-    ///
     /// # Safety
     ///
     /// Same navigator-validity contract as [`current`](Self::current).
@@ -359,17 +328,15 @@ impl CordRepBtreeNavigator {
     pub(crate) unsafe fn previous(&mut self) -> *mut CordRep {
         unsafe {
             // SAFETY: per the contract above, `self.node[0]` is a live leaf and
-            // `self.index[0]` is within its `[begin(), end())` range; when it's
-            // already at the first edge (`begin()`), `previous_up` is used
-            // instead of indexing before `begin()`, so `index - 1` is within
-            // `[begin(), end())` too.
+            // `self.index[0]` is within its bounds; when it's already at the
+            // first edge (`begin()`), `previous_up` is used instead of
+            // indexing before `begin()`.
             let edge = self.node[0].as_ptr();
-            let index = self.index[0] as usize;
-            if index == edge.begin() {
+            if self.index[0] as usize == edge.begin() {
                 self.previous_up()
             } else {
-                self.index[0] = small_u8(index - 1);
-                edge_unchecked(edge, index - 1)
+                self.index[0] -= 1;
+                edge.edge(self.index[0] as usize)
             }
         }
     }
@@ -416,20 +383,15 @@ impl CordRepBtreeNavigator {
         }
     }
 
-    /// Climbs to the nearest ancestor that has an edge before the current
-    /// path and descends to the last data edge under that edge, or returns
-    /// null (leaving the position unchanged) at the beginning of the tree.
-    ///
-    /// Kept out of line, and as plain loops with unchecked path indexing, so
-    /// that it is neither unrolled over all `MAX_DEPTH` levels nor inlined
-    /// into [`previous`](Self::previous): it runs once per leaf, not once
-    /// per edge.
-    ///
     /// # Safety
     ///
     /// Same navigator-validity contract as [`current`](Self::current).
     /// Callers must additionally ensure `self.index[0] ==
     /// self.node[0].begin()` (i.e. the leaf is exhausted backward).
+    ///
+    /// Kept out of line so that [`previous`](Self::previous), whose common
+    /// step stays within the current leaf, is small enough to inline into
+    /// backward walks.
     #[inline(never)]
     unsafe fn previous_up(&mut self) -> *mut CordRep {
         unsafe {
@@ -437,45 +399,35 @@ impl CordRepBtreeNavigator {
             // path is live; the search loop walks up parents (each already
             // live) and, once an unexhausted parent is found, descends back
             // down through `edge(index)`, which stays within live children by
-            // the well-formedness of a valid btree. Every path access below is
-            // at a `height` in `1..=tree_height()` (the search loop returns
-            // before reading past `tree_height()`, and the descent stops at
-            // 0), and a non-empty navigator has `tree_height() <= MAX_HEIGHT <
-            // MAX_DEPTH` (the `height` field's invariant), so the unchecked
-            // `get_unchecked` / `get_unchecked_mut` calls stay in bounds. The
-            // search stops at an `index > begin()`, so `index - 1` is a valid
-            // edge, and the descent reads each child's `back()`, valid as a
-            // btree node is never empty.
+            // the well-formedness of a valid btree.
             debug_assert_eq!(self.index[0] as usize, self.node[0].as_ptr().begin());
-            // SAFETY: the navigator is non-empty per the contract above.
-            let tree_height = self.height.unwrap_unchecked();
             let mut height = 0usize;
             let mut edge;
             let mut index;
             loop {
                 height += 1;
-                if height > tree_height {
+                if height > self.tree_height() {
                     return core::ptr::null_mut();
                 }
-                edge = self.node.get_unchecked(height).as_ptr();
-                index = *self.index.get_unchecked(height) as usize;
+                edge = self.node[height].as_ptr();
+                index = self.index[height] as usize;
                 if index != edge.begin() {
                     break;
                 }
             }
             index -= 1;
-            *self.index.get_unchecked_mut(height) = small_u8(index);
+            self.index[height] = small_u8(index);
             loop {
                 height -= 1;
-                edge = as_btree(edge_unchecked(edge, index));
-                *self.node.get_unchecked_mut(height) = NonNull::new_unchecked(edge);
+                edge = as_btree(edge.edge(index));
+                self.node[height] = NonNull::new_unchecked(edge);
                 index = edge.back();
-                *self.index.get_unchecked_mut(height) = small_u8(index);
+                self.index[height] = small_u8(index);
                 if height == 0 {
                     break;
                 }
             }
-            edge_unchecked(edge, index)
+            edge.edge(index)
         }
     }
 
