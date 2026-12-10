@@ -1636,12 +1636,24 @@ impl Cord {
     fn byte_ref(&self, index: usize) -> &u8 {
         debug_assert!(index < self.len());
         let Some(mut rep) = self.tree_ref() else {
-            return &self.data.inline_slice()[index];
+            // SAFETY: `index < len()` (this fn's precondition), and an inline
+            // cord's `len()` is its inline slice's length.
+            return unsafe { self.data.inline_slice().get_unchecked(index) };
         };
         let mut offset = index;
+        // Invariant: `offset < rep.len()`. It holds on entry (`index <
+        // len()`, the root rep's length), and each step below keeps it.
         loop {
             debug_assert!(offset < rep.len());
             let tag = rep.tag();
+            // Flat first, like Abseil's `Cord::operator[]`: a flat (the
+            // root, or a substring's child) is answered after one tag test.
+            if tag >= rep::FLAT {
+                // SAFETY: a flat is a data edge whose `data()` has
+                // `rep.len()` bytes, and `offset < rep.len()` (the loop
+                // invariant).
+                return unsafe { rep.data().get_unchecked(offset) };
+            }
             if tag == rep::BTREE {
                 // SAFETY: tag == BTREE, checked immediately above.
                 let mut node = unsafe { rep.btree_unchecked() };
@@ -1657,8 +1669,11 @@ impl Cord {
                     let front = unsafe { node.index_of(offset) };
                     if height == 0 {
                         // SAFETY: `height == 0` means `node` is a leaf;
-                        // `index_of` returned an in-range edge index.
-                        return &unsafe { node.data(front.index) }[front.n];
+                        // `index_of` returned an in-range edge index, and
+                        // `front.n` below that edge's length (its loop only
+                        // stops once `offset < edge(index).length()`), which
+                        // is the length of the edge's `data()`.
+                        return unsafe { node.data(front.index).get_unchecked(front.n) };
                     }
                     height -= 1;
                     offset = front.n;
@@ -1670,13 +1685,16 @@ impl Cord {
             if tag == rep::SUBSTRING {
                 // SAFETY: tag == SUBSTRING, checked immediately above.
                 let (start, child) = unsafe { rep.substring_unchecked() };
+                // Keeps the invariant: `offset + start < child.len()`, as
+                // a substring's `start + rep.len() <= child.len()`.
                 offset += start;
                 rep = child;
                 continue;
             }
-            // SAFETY: BTREE and SUBSTRING were excluded above, so this is a
-            // FLAT or EXTERNAL data edge.
-            return &unsafe { rep.data() }[offset];
+            // SAFETY: FLAT, BTREE and SUBSTRING were excluded above, so this
+            // is an EXTERNAL data edge, whose `data()` has `rep.len()` bytes;
+            // `offset < rep.len()` is the loop invariant.
+            return unsafe { rep.data().get_unchecked(offset) };
         }
     }
 
@@ -2234,6 +2252,15 @@ impl Drop for Cord {
     }
 }
 
+/// The out-of-bounds panic of `Cord`'s `Index<usize>`, kept out of line so
+/// the formatting machinery stays off `index`'s hot path.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn index_out_of_bounds(index: usize, len: usize) -> ! {
+    panic!("index out of bounds: the len is {len} but the index is {index}")
+}
+
 impl Index<usize> for Cord {
     type Output = u8;
 
@@ -2247,7 +2274,9 @@ impl Index<usize> for Cord {
     #[inline]
     fn index(&self, index: usize) -> &u8 {
         let len = self.len();
-        assert!(index < len, "index out of bounds: the len is {len} but the index is {index}");
+        if index >= len {
+            index_out_of_bounds(index, len);
+        }
         self.byte_ref(index)
     }
 }
