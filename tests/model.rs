@@ -675,9 +675,14 @@ fn check_ranges(cord: &Cord, expected: &[u8], step: usize, x: usize, y: usize) {
     assert!(same(cord.get(..y), &expected[..y]), "step {step}: get ..{y}");
     assert!(same(cord.get(x..), &expected[x..]), "step {step}: get {x}..");
     assert!(same(cord.get(..), expected), "step {step}: get ..");
+    // Starts at x + 1, so past the end (None) when x == len, even when the
+    // cord is empty.
+    let excluded = cord.get((Bound::Excluded(x), Bound::Unbounded));
     assert!(
-        same(cord.get((Bound::Excluded(x), Bound::Unbounded)), expected.get(x + 1..).unwrap_or(&[]))
-            || x == len,
+        match (excluded, expected.get(x + 1..)) {
+            (Some(got), Some(want)) => got == *want,
+            (got, want) => got.is_none() && want.is_none(),
+        },
         "step {step}: get ({x}, unbounded) excluding the start"
     );
     if y > x {
@@ -771,7 +776,10 @@ fn check_both_ends(cord: &Cord, expected: &[u8], step: usize, pattern: u32) {
                 assert_eq!(b, expected[hi], "step {step}: bytes().next_back() at {hi}");
             }
             _ => {
-                let random = (i as usize * 7919 + pattern as usize) % 5000;
+                // Mixed in u64: in usize this overflows on 32-bit targets,
+                // and u64 keeps the skips the same on every pointer width.
+                let random =
+                    usize::try_from((u64::from(i) * 7919 + u64::from(pattern)) % 5000).expect("below 5000");
                 let next_boundary = boundaries.iter().find(|&&end| end > lo).map_or(random, |&end| end - lo);
                 let skip = match (i as usize + random) % 4 {
                     0 => random,
