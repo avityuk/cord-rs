@@ -4,6 +4,7 @@
 //! current leaf edge and can move forward / backward, seek to an offset, skip
 //! bytes, and read a sub range into a new tree.
 
+use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use super::btree::{BACK, BtreePtr, CordRepBtree, FRONT, MAX_CAPACITY, MAX_DEPTH, MAX_HEIGHT, as_btree};
@@ -101,16 +102,21 @@ pub(crate) struct CordRepBtreeNavigator {
     /// MAX_HEIGHT`, and the unchecked path indexing in
     /// [`previous_up`](Self::previous_up) relies on that bound.
     height: Option<usize>,
-    /// Path to the current data edge: `node[0].edge(index[0])`. Undefined
-    /// until initialized (`height >= 0`).
-    index: [u8; MAX_DEPTH],
+    /// Path to the current data edge: `node[0].edge(index[0])`. Only
+    /// `index[0..=height]` are initialized, and only while the navigator is
+    /// non-empty (see `node`).
+    index: [MaybeUninit<u8>; MAX_DEPTH],
     /// Root-to-leaf path of the current tree. Only `node[0..=height]` are
-    /// meaningful (guaranteed live and well-formed while the navigator is
-    /// non-empty); entries above that watermark are left dangling
-    /// (`NonNull::dangling()`) and must never be read. Plain `NonNull`
-    /// (rather than `Option`) so reading a path entry within the watermark
-    /// never carries an extra branch in the hot navigation loops below.
-    node: [NonNull<CordRepBtree>; MAX_DEPTH],
+    /// meaningful (initialized, and guaranteed live and well-formed while
+    /// the navigator is non-empty): every method that sets `height` writes
+    /// `node` and `index` at every level from `height` down to 0 before
+    /// reading any of them. Entries above that watermark, and all entries
+    /// of an empty navigator, may be uninitialized and must never be read.
+    /// `MaybeUninit` so that creating a navigator writes nothing but
+    /// `height`; plain `NonNull` (rather than `Option`) so reading a path
+    /// entry within the watermark never carries an extra branch in the hot
+    /// navigation loops below.
+    node: [MaybeUninit<NonNull<CordRepBtree>>; MAX_DEPTH],
 }
 
 impl Default for CordRepBtreeNavigator {
@@ -122,7 +128,11 @@ impl Default for CordRepBtreeNavigator {
 impl CordRepBtreeNavigator {
     /// An empty navigator.
     pub(crate) const fn new() -> Self {
-        Self { height: None, index: [0; MAX_DEPTH], node: [NonNull::dangling(); MAX_DEPTH] }
+        Self {
+            height: None,
+            index: [MaybeUninit::uninit(); MAX_DEPTH],
+            node: [MaybeUninit::uninit(); MAX_DEPTH],
+        }
     }
 
     /// Returns `true` if not empty.
@@ -141,7 +151,10 @@ impl CordRepBtreeNavigator {
     /// The tree being navigated, or null if empty.
     #[inline]
     pub(crate) fn btree(&self) -> *mut CordRepBtree {
-        self.height.map_or(core::ptr::null_mut(), |height| self.node[height].as_ptr())
+        // SAFETY: a non-empty navigator has `node[0..=height]` initialized
+        // (the `node` field's invariant).
+        self.height
+            .map_or(core::ptr::null_mut(), |height| unsafe { self.node[height].assume_init().as_ptr() })
     }
 
     /// The data edge at the current position. Requires a non-empty navigator.
@@ -162,7 +175,7 @@ impl CordRepBtreeNavigator {
             // leaf node and `self.index[0]` is within its `[begin, end)` range
             // (that invariant is maintained by every method that mutates them).
             debug_assert!(self.height.is_some());
-            self.node[0].as_ptr().edge(self.index[0] as usize)
+            self.node[0].assume_init().as_ptr().edge(self.index[0].assume_init() as usize)
         }
     }
 
@@ -232,16 +245,16 @@ impl CordRepBtreeNavigator {
             core::hint::assert_unchecked(height <= MAX_HEIGHT);
             self.height = Some(height);
             let mut index = tree.index::<IS_BACK>();
-            self.node[height] = NonNull::new_unchecked(tree);
-            self.index[height] = small_u8(index);
+            self.node[height].write(NonNull::new_unchecked(tree));
+            self.index[height].write(small_u8(index));
             while height > 0 {
                 height -= 1;
                 tree = as_btree(edge_unchecked(tree, index));
-                self.node[height] = NonNull::new_unchecked(tree);
+                self.node[height].write(NonNull::new_unchecked(tree));
                 index = tree.index::<IS_BACK>();
-                self.index[height] = small_u8(index);
+                self.index[height].write(small_u8(index));
             }
-            edge_unchecked(self.node[0].as_ptr(), index)
+            edge_unchecked(self.node[0].assume_init().as_ptr(), index)
         }
     }
 
@@ -278,7 +291,7 @@ impl CordRepBtreeNavigator {
             }
             let height = tree.height();
             self.height = Some(height);
-            self.node[height] = NonNull::new_unchecked(tree);
+            self.node[height].write(NonNull::new_unchecked(tree));
             self.seek(offset)
         }
     }
@@ -302,19 +315,19 @@ impl CordRepBtreeNavigator {
             // non-leaf edge points to a live child, hence non-null).
             debug_assert!(!self.btree().is_null());
             let mut height = self.tree_height();
-            let mut edge = self.node[height].as_ptr();
+            let mut edge = self.node[height].assume_init().as_ptr();
             if offset >= edge.length() {
                 core::hint::cold_path();
                 return NavPosition { edge: None, offset: 0 };
             }
             let mut index = edge.index_of(offset);
-            self.index[height] = small_u8(index.index);
+            self.index[height].write(small_u8(index.index));
             while height > 0 {
                 height -= 1;
                 edge = as_btree(edge.edge(index.index));
-                self.node[height] = NonNull::new_unchecked(edge);
+                self.node[height].write(NonNull::new_unchecked(edge));
                 index = edge.index_of(index.n);
-                self.index[height] = small_u8(index.index);
+                self.index[height].write(small_u8(index.index));
             }
             let data_edge = edge.edge(index.index);
             NavPosition { edge: Some(NonNull::new_unchecked(data_edge)), offset: index.n }
@@ -335,12 +348,13 @@ impl CordRepBtreeNavigator {
             // `self.index[0]` is within its bounds; when it's already at the
             // last edge (`back()`), `next_up` is used instead of indexing past
             // `end()`.
-            let edge = self.node[0].as_ptr();
-            if self.index[0] as usize == edge.back() {
+            let edge = self.node[0].assume_init().as_ptr();
+            let index = self.index[0].assume_init() as usize;
+            if index == edge.back() {
                 self.next_up()
             } else {
-                self.index[0] += 1;
-                edge.edge(self.index[0] as usize)
+                self.index[0].write(small_u8(index + 1));
+                edge.edge(index + 1)
             }
         }
     }
@@ -363,12 +377,12 @@ impl CordRepBtreeNavigator {
             // already at the first edge (`begin()`), `previous_up` is used
             // instead of indexing before `begin()`, so `index - 1` is within
             // `[begin(), end())` too.
-            let edge = self.node[0].as_ptr();
-            let index = self.index[0] as usize;
+            let edge = self.node[0].assume_init().as_ptr();
+            let index = self.index[0].assume_init() as usize;
             if index == edge.begin() {
                 self.previous_up()
             } else {
-                self.index[0] = small_u8(index - 1);
+                self.index[0].write(small_u8(index - 1));
                 edge_unchecked(edge, index - 1)
             }
         }
@@ -386,7 +400,10 @@ impl CordRepBtreeNavigator {
             // live) and, once an unexhausted parent is found, descends back
             // down through `edge(index)`, which stays within live children by
             // the well-formedness of a valid btree.
-            debug_assert_eq!(self.index[0] as usize, self.node[0].as_ptr().back());
+            debug_assert_eq!(
+                self.index[0].assume_init() as usize,
+                self.node[0].assume_init().as_ptr().back()
+            );
             let mut height = 0usize;
             let mut edge;
             let mut index;
@@ -395,19 +412,19 @@ impl CordRepBtreeNavigator {
                 if height > self.tree_height() {
                     return core::ptr::null_mut();
                 }
-                edge = self.node[height].as_ptr();
-                index = self.index[height] as usize + 1;
+                edge = self.node[height].assume_init().as_ptr();
+                index = self.index[height].assume_init() as usize + 1;
                 if index != edge.end() {
                     break;
                 }
             }
-            self.index[height] = small_u8(index);
+            self.index[height].write(small_u8(index));
             loop {
                 height -= 1;
                 edge = as_btree(edge.edge(index));
-                self.node[height] = NonNull::new_unchecked(edge);
+                self.node[height].write(NonNull::new_unchecked(edge));
                 index = edge.begin();
-                self.index[height] = small_u8(index);
+                self.index[height].write(small_u8(index));
                 if height == 0 {
                     break;
                 }
@@ -446,7 +463,10 @@ impl CordRepBtreeNavigator {
             // search stops at an `index > begin()`, so `index - 1` is a valid
             // edge, and the descent reads each child's `back()`, valid as a
             // btree node is never empty.
-            debug_assert_eq!(self.index[0] as usize, self.node[0].as_ptr().begin());
+            debug_assert_eq!(
+                self.index[0].assume_init() as usize,
+                self.node[0].assume_init().as_ptr().begin()
+            );
             // SAFETY: the navigator is non-empty per the contract above.
             let tree_height = self.height.unwrap_unchecked();
             let mut height = 0usize;
@@ -457,20 +477,20 @@ impl CordRepBtreeNavigator {
                 if height > tree_height {
                     return core::ptr::null_mut();
                 }
-                edge = self.node.get_unchecked(height).as_ptr();
-                index = *self.index.get_unchecked(height) as usize;
+                edge = self.node.get_unchecked(height).assume_init().as_ptr();
+                index = self.index.get_unchecked(height).assume_init() as usize;
                 if index != edge.begin() {
                     break;
                 }
             }
             index -= 1;
-            *self.index.get_unchecked_mut(height) = small_u8(index);
+            self.index.get_unchecked_mut(height).write(small_u8(index));
             loop {
                 height -= 1;
                 edge = as_btree(edge_unchecked(edge, index));
-                *self.node.get_unchecked_mut(height) = NonNull::new_unchecked(edge);
+                self.node.get_unchecked_mut(height).write(NonNull::new_unchecked(edge));
                 index = edge.back();
-                *self.index.get_unchecked_mut(height) = small_u8(index);
+                self.index.get_unchecked_mut(height).write(small_u8(index));
                 if height == 0 {
                     break;
                 }
@@ -506,8 +526,8 @@ impl CordRepBtreeNavigator {
             // `init`/`seek` do, which are live by btree well-formedness (hence
             // non-null).
             let mut height = 0usize;
-            let mut index = self.index[0] as usize;
-            let mut node = self.node[0].as_ptr();
+            let mut index = self.index[0].assume_init() as usize;
+            let mut node = self.node[0].assume_init().as_ptr();
             let mut edge = node.edge(index);
 
             // Find an edge of at least the length we need to skip, consuming all
@@ -521,8 +541,8 @@ impl CordRepBtreeNavigator {
                     if height > self.tree_height() {
                         return NavPosition { edge: None, offset: n };
                     }
-                    node = self.node[height].as_ptr();
-                    index = self.index[height] as usize;
+                    node = self.node[height].assume_init().as_ptr();
+                    index = self.index[height].assume_init() as usize;
                     index += 1;
                 }
                 edge = node.edge(index);
@@ -531,9 +551,9 @@ impl CordRepBtreeNavigator {
             // If we moved up, descend to the leaf level consuming skipped edges.
             while height > 0 {
                 node = as_btree(edge);
-                self.index[height] = small_u8(index);
+                self.index[height].write(small_u8(index));
                 height -= 1;
-                self.node[height] = NonNull::new_unchecked(node);
+                self.node[height].write(NonNull::new_unchecked(node));
                 index = node.begin();
                 edge = node.edge(index);
                 while n >= edge.length() {
@@ -543,7 +563,7 @@ impl CordRepBtreeNavigator {
                     edge = node.edge(index);
                 }
             }
-            self.index[0] = small_u8(index);
+            self.index[0].write(small_u8(index));
             NavPosition { edge: Some(NonNull::new_unchecked(edge)), offset: n }
         }
     }
@@ -588,8 +608,8 @@ impl CordRepBtreeNavigator {
                 self.init_last(self.btree());
                 return ReadResult { tree: None, n: 0 };
             };
-            let mut index = self.index[0] as usize;
-            let mut node = self.node[0].as_ptr();
+            let mut index = self.index[0].assume_init() as usize;
+            let mut node = self.node[0].assume_init().as_ptr();
             let mut edge = node.edge(index);
             debug_assert!(edge_offset < edge.length());
 
@@ -605,7 +625,7 @@ impl CordRepBtreeNavigator {
                 length -= edge.length();
                 index += 1;
                 while index == node.end() {
-                    self.index[height] = small_u8(index);
+                    self.index[height].write(small_u8(index));
                     height += 1;
                     if height > self.tree_height() {
                         // EOF. The path is no longer valid here (indices at
@@ -626,8 +646,8 @@ impl CordRepBtreeNavigator {
                         subtree = CordRepBtree::new_with(subtree.as_rep());
                         subtree_end = 1;
                     }
-                    node = self.node[height].as_ptr();
-                    index = self.index[height] as usize;
+                    node = self.node[height].assume_init().as_ptr();
+                    index = self.index[height].assume_init() as usize;
                     index += 1;
                 }
                 edge = node.edge(index);
@@ -647,9 +667,9 @@ impl CordRepBtreeNavigator {
             // read, adding "down" nodes to `subtree`.
             while height > 0 {
                 node = as_btree(edge);
-                self.index[height] = small_u8(index);
+                self.index[height].write(small_u8(index));
                 height -= 1;
-                self.node[height] = NonNull::new_unchecked(node);
+                self.node[height].write(NonNull::new_unchecked(node));
                 index = node.begin();
                 edge = node.edge(index);
 
@@ -676,7 +696,7 @@ impl CordRepBtreeNavigator {
                 subtree_end += 1;
             }
             subtree.set_end(subtree_end);
-            self.index[0] = small_u8(index);
+            self.index[0].write(small_u8(index));
             ReadResult { tree: Some(NonNull::new_unchecked(tree.as_rep())), n: length }
         }
     }
