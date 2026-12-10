@@ -590,6 +590,25 @@ mod serde_feature {
         assert!(internal::is_flat(&cord));
     }
 
+    #[test]
+    fn visit_seq_under_reporting_hint_keeps_from_slice_chunking() {
+        // Regression test for GitHub issue #26: once the head buffer was
+        // committed, the next buffer was sized to what the hint said was
+        // left and committed as a short chunk when the data ran longer, so
+        // the result no longer had `Cord::from(&[u8])`'s chunking.
+        let shape = |cord: &Cord| cord.chunks().map(<[u8]>::len).collect::<Vec<_>>();
+        let full = internal::MAX_FLAT_LENGTH;
+        for len in [full + 17, 2 * full, 2 * full + 34, 12_000, 20_000] {
+            let data = payload(len);
+            for hint in [full + 1, full + 17, len / 2, len - 1] {
+                let cord = from_seq(&data, Some(hint));
+                assert_eq!(cord, data, "len {len} hint {hint}");
+                assert!(internal::validate(&cord).is_ok());
+                assert_eq!(shape(&cord), shape(&Cord::from(&data[..])), "len {len} hint {hint}");
+            }
+        }
+    }
+
     /// A hint just above `MAX_INLINE` (so `with_capacity` allocates a flat,
     /// not an inline buffer) that still lands in `flat`'s minimum size class
     /// (`MIN_FLAT_LENGTH`) must not cause an at-most-`MAX_INLINE`-byte result
