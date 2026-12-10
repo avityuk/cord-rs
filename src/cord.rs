@@ -1717,24 +1717,25 @@ impl Cord {
         if let Some(chunk) = single
             && chunk.len() <= last.len()
         {
-            return last.ends_with(chunk);
+            // A suffix sliced from this same chunk starts at the same
+            // address: equal without reading a byte.
+            let tail = &last[last.len() - chunk.len()..];
+            return tail.as_ptr() == chunk.as_ptr() || tail == chunk;
         }
         if let Some(suffix_cord) = suffix.as_cord()
             && self.data.is_same(&suffix_cord.data)
         {
             return true;
         }
-        let mut position = if suffix_size <= last.len() {
-            ForwardChunks::single(&last[last.len() - suffix_size..])
-        } else {
-            let mut position = ForwardChunks::new(self);
-            position.advance_bytes(my_size - suffix_size);
-            position
-        };
-        match single {
-            Some(chunk) => is_subcord_at(&mut position, core::iter::once(chunk)),
-            None => is_subcord_at(&mut position, suffix.chunks()),
+        // Each branch keeps its own cursor: merging the two into one
+        // variable makes the compiler copy the whole cursor between them.
+        if suffix_size <= last.len() {
+            let mut position = ForwardChunks::single(&last[last.len() - suffix_size..]);
+            return is_suffix_at(&mut position, single, suffix);
         }
+        let mut position = ForwardChunks::new(self);
+        position.advance_bytes(my_size - suffix_size);
+        is_suffix_at(&mut position, single, suffix)
     }
 
     /// Compares the cord with `rhs` lexicographically as sequences of
@@ -1945,6 +1946,19 @@ fn is_slice_at(mut position: Cursor<'_>, mut needle: &[u8]) -> bool {
             return true;
         }
         position.advance(min_length);
+    }
+}
+
+/// `is_subcord_at` over `suffix`, through its single chunk if it has one.
+#[inline]
+fn is_suffix_at<S: CordLike + ?Sized>(
+    position: &mut ForwardChunks<'_>,
+    single: Option<&[u8]>,
+    suffix: &S,
+) -> bool {
+    match single {
+        Some(chunk) => is_subcord_at(position, core::iter::once(chunk)),
+        None => is_subcord_at(position, suffix.chunks()),
     }
 }
 

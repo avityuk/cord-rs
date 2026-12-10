@@ -277,6 +277,31 @@ fn ends_with_shared_chunks_around_a_mismatch() {
     }
 }
 
+/// Suffixes sliced from the cord's own last chunk take the last-chunk fast
+/// path, which compares addresses before bytes: a slice at the very end is
+/// shared, a slice one byte earlier sits in the same chunk at a different
+/// address, and a copy has the same bytes elsewhere.
+#[test]
+fn ends_with_suffix_within_the_last_chunk() {
+    let bytes: Vec<u8> = (0..4000).map(|i| (i * 31 % 251) as u8).collect();
+    let haystack = common::make_fragmented_cord(bytes.chunks(1000));
+    let n = bytes.len();
+    for k in [0usize, 1, 2, 500, 999, 1000] {
+        let shared = haystack.slice(n - k..);
+        assert!(k == 0 || shared.chunks().count() == 1, "k = {k}");
+        assert!(haystack.ends_with(&shared), "shared, k = {k}");
+        assert!(haystack.ends_with(&Cord::from(&bytes[n - k..])), "copy, k = {k}");
+        if k < 1000 {
+            let shifted = haystack.slice(n - k - 1..n - 1);
+            assert_eq!(
+                haystack.ends_with(&shifted),
+                bytes.ends_with(&bytes[n - k - 1..n - 1]),
+                "shifted, k = {k}"
+            );
+        }
+    }
+}
+
 /// A fragmented `find` match that lands flush against the very end of a
 /// fragmented haystack: the needle's last byte and the haystack's last byte
 /// coincide, so `is_subcord_at` consumes both cursors down to nothing in

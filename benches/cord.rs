@@ -414,6 +414,14 @@ fn bench_compare(c: &mut Criterion) {
     g.bench_function("ends_with_independent_fragmented_64KiB", |b| {
         b.iter(|| black_box(&a).ends_with(black_box(&independent_suffix)));
     });
+    // A suffix that shares the end of a single 4 KiB external chunk: the
+    // last-chunk fast path must see the shared address and not compare the
+    // 2 KiB byte by byte.
+    let external_tail = fragmented_external(&data(64 << 10), 4096);
+    let shared_in_chunk = external_tail.slice(external_tail.len() - 2048..);
+    g.bench_function("ends_with_shared_in_chunk_2KiB", |b| {
+        b.iter(|| black_box(&external_tail).ends_with(black_box(&shared_in_chunk)));
+    });
     g.bench_function("vec_eq_baseline", |b| b.iter(|| black_box(&vec) == black_box(&vec)));
     g.finish();
 }
