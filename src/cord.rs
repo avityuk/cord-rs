@@ -2097,14 +2097,6 @@ fn ends_with_slice(cord: &Cord, mut suffix: &[u8]) -> bool {
 fn ends_with_cord(cord: &Cord, suffix: &Cord) -> bool {
     let (mut lhs_chunks, mut lhs) = BackwardChunks::new(cord);
     let (mut rhs_chunks, mut rhs) = BackwardChunks::new(suffix);
-    if lhs.as_ptr_range().end != rhs.as_ptr_range().end {
-        // The last chunks are not shared, so most likely nothing is. A
-        // forward walk reads memory in order, which measured faster on a
-        // suffix of many small pieces that shares nothing with `cord`.
-        let mut position = ForwardChunks::new(cord);
-        position.advance_bytes(cord.len() - suffix.len());
-        return is_subcord_at(&mut position, suffix.chunks());
-    }
     let mut remaining = suffix.len();
     while remaining > 0 {
         if lhs.is_empty() {
