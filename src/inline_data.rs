@@ -150,27 +150,36 @@ impl InlineData {
     pub(crate) fn inline_from(data: &[u8]) -> Self {
         let n = data.len();
         debug_assert!(n <= MAX_INLINE);
-        // Little-endian value of `data`, zero above byte `n`. The two
-        // loads overlap when `n` is not a power of two; overlapping bytes
-        // are equal, so OR-ing them in is exact.
-        let value = if n >= 8 {
+        // The value is two little-endian words: `w0` (bytes 0..8) holds the
+        // tag (`size << 1`, see `set_inline_size`) and `data[..7]`, `w1`
+        // (bytes 8..16) holds `data[7..]`, both zero above byte `n`. Every
+        // shift stays below 64 bits: a variable u128 shift would compile to
+        // a shld/shl/cmov sequence. `lo` is the little-endian value of the
+        // first bytes of `data` (its top byte, `data[7]`, is shifted out of
+        // `w0` and lands in `w1` instead). The two loads overlap when `n`
+        // is not a power of two; overlapping bytes are equal, so OR-ing
+        // them in is exact.
+        let (lo, w1) = if n >= 8 {
             let lo = u64::from_le_bytes(data[..8].try_into().unwrap());
             let hi = u64::from_le_bytes(data[n - 8..].try_into().unwrap());
-            u128::from(lo) | (u128::from(hi) << ((n - 8) * 8))
+            // `hi` is `data[n - 8..n]`; dropping its low `15 - n` bytes
+            // leaves `data[7..n]`.
+            (lo, hi >> ((15 - n) * 8))
         } else if n >= 4 {
             let lo = u32::from_le_bytes(data[..4].try_into().unwrap());
             let hi = u32::from_le_bytes(data[n - 4..].try_into().unwrap());
-            u128::from(lo) | (u128::from(hi) << ((n - 4) * 8))
+            (u64::from(lo) | (u64::from(hi) << ((n - 4) * 8)), 0)
         } else if n != 0 {
-            u128::from(data[0])
-                | (u128::from(data[n / 2]) << (n / 2 * 8))
-                | (u128::from(data[n - 1]) << ((n - 1) * 8))
+            let lo = u64::from(data[0])
+                | (u64::from(data[n / 2]) << (n / 2 * 8))
+                | (u64::from(data[n - 1]) << ((n - 1) * 8));
+            (lo, 0)
         } else {
-            0
+            (0, 0)
         };
-        // Byte 0 is the tag (`size << 1`, see `set_inline_size`), bytes
-        // 1..=15 the data; `to_le_bytes` keeps that order on any target.
-        let bits = (value << 8) | u128::from(small_u8(n << 1));
+        let w0 = (lo << 8) | u64::from(small_u8(n << 1));
+        // `to_le_bytes` keeps byte 0 first on any target.
+        let bits = u128::from(w0) | (u128::from(w1) << 64);
         Self { bytes: bits.to_le_bytes() }
     }
 
