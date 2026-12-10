@@ -3,6 +3,7 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ops::{Bound, Index, RangeBounds};
 use core::ptr::NonNull;
@@ -19,8 +20,10 @@ use crate::iter::{Bytes, Chunks, Cursor, ForwardChunks};
 use crate::rep::btree::{BtreePtr, CordRepBtree, DeferredRelease, as_btree};
 use crate::rep::external::{CordRepExternal, GlobalBytes, StableBytes};
 use crate::rep::flat::{self, MAX_FLAT_LENGTH};
+use crate::rep::navigator::CordRepBtreeNavigator;
 use crate::rep::{
-    self, CordRep, CordRepSubstring, MAX_BYTES_TO_COPY, MAX_INLINE, OwnedRep, RepPtr, RepRef, RepView, unref,
+    self, CordRep, CordRepSubstring, MAX_BYTES_TO_COPY, MAX_INLINE, OwnedRep, RepPtr, RepRef, RepView,
+    edge_data, unref,
 };
 use crate::source::{CordIndex, CordLike, CordSource};
 
@@ -1761,44 +1764,41 @@ impl Cord {
 
     /// Returns `true` if the cord ends with `suffix`.
     ///
-    /// Compares through chunk cursors without flattening or allocating. A
-    /// suffix that fits in the last chunk is compared there directly, and
-    /// chunks that `self` and a `Cord` suffix share (at the same address)
-    /// are not compared byte by byte.
+    /// Compares without flattening or allocating, walking backward from the
+    /// last chunk as far as the suffix reaches. A suffix that fits in the
+    /// last chunk is compared there directly, and chunks that `self` and a
+    /// `Cord` suffix share (at the same address) are not compared byte by
+    /// byte.
     pub fn ends_with<S: CordLike + ?Sized>(&self, suffix: &S) -> bool {
         let my_size = self.len();
         let suffix_size = suffix.len();
         if my_size < suffix_size {
             return false;
         }
-        // Most suffixes fit in the last chunk: compare there directly,
-        // without setting up a navigation stack. A suffix longer than any
-        // flat could only fit in a large external chunk, so skip the
-        // descent for it; the forward walk below is correct either way.
-        let last = if suffix_size <= MAX_FLAT_LENGTH { self.last_chunk() } else { &[] };
-        let single = suffix.single_chunk();
-        if let Some(chunk) = single
-            && chunk.len() <= last.len()
-        {
-            // A suffix sliced from this same chunk starts at the same
-            // address: equal without reading a byte.
-            let tail = &last[last.len() - chunk.len()..];
-            return tail.as_ptr() == chunk.as_ptr() || tail == chunk;
+        if let Some(chunk) = suffix.single_chunk() {
+            // Most suffixes fit in the last chunk: compare there directly,
+            // without setting up a navigation stack. A suffix longer than
+            // any flat could only fit in a large external chunk, so skip the
+            // descent for it; the backward walk is correct either way.
+            if suffix_size <= MAX_FLAT_LENGTH {
+                let last = self.last_chunk();
+                if suffix_size <= last.len() {
+                    // A suffix sliced from this same chunk starts at the
+                    // same address: equal without reading a byte.
+                    let tail = &last[last.len() - suffix_size..];
+                    return tail.as_ptr() == chunk.as_ptr() || tail == chunk;
+                }
+            }
+            return ends_with_slice(self, chunk);
         }
-        if let Some(suffix_cord) = suffix.as_cord()
-            && self.data.is_same(&suffix_cord.data)
-        {
-            return true;
-        }
-        // Each branch keeps its own cursor: merging the two into one
-        // variable makes the compiler copy the whole cursor between them.
-        if suffix_size <= last.len() {
-            let mut position = ForwardChunks::single(&last[last.len() - suffix_size..]);
-            return is_suffix_at(&mut position, single, suffix);
-        }
-        let mut position = ForwardChunks::new(self);
-        position.advance_bytes(my_size - suffix_size);
-        is_suffix_at(&mut position, single, suffix)
+        let Some(suffix_cord) = suffix.as_cord() else {
+            // Every non-`Cord` `CordLike` is a single chunk; this forward walk
+            // only keeps the method total.
+            let mut position = ForwardChunks::new(self);
+            position.advance_bytes(my_size - suffix_size);
+            return is_subcord_at(&mut position, suffix.chunks());
+        };
+        self.data.is_same(&suffix_cord.data) || ends_with_cord(self, suffix_cord)
     }
 
     /// Compares the cord with `rhs` lexicographically as sequences of
@@ -2019,17 +2019,110 @@ fn is_slice_at(mut position: Cursor<'_>, mut needle: &[u8]) -> bool {
     }
 }
 
-/// `is_subcord_at` over `suffix`, through its single chunk if it has one.
-#[inline]
-fn is_suffix_at<S: CordLike + ?Sized>(
-    position: &mut ForwardChunks<'_>,
-    single: Option<&[u8]>,
-    suffix: &S,
-) -> bool {
-    match single {
-        Some(chunk) => is_subcord_at(position, core::iter::once(chunk)),
-        None => is_subcord_at(position, suffix.chunks()),
+/// The chunks of a cord from its last to its first, for `ends_with`.
+///
+/// Lighter than reversing [`Chunks`]: a single navigator positioned by
+/// `init_last` and stepped back with `previous`, with no byte accounting.
+struct BackwardChunks<'a> {
+    /// Navigator over the cord's btree; empty for a cord of one chunk.
+    navigator: CordRepBtreeNavigator,
+    _cord: PhantomData<&'a Cord>,
+}
+
+impl<'a> BackwardChunks<'a> {
+    /// Positions at the last chunk of `cord` and returns it with the
+    /// walker. The last chunk is empty only for an empty cord.
+    #[inline]
+    fn new(cord: &'a Cord) -> (Self, &'a [u8]) {
+        let mut navigator = CordRepBtreeNavigator::new();
+        let last = match cord.tree_ref() {
+            None => cord.data.inline_slice(),
+            // SAFETY: the tag was checked, and `cord` keeps the tree alive and
+            // unmutated for `'a`. A tree rep is never empty, so `init_last`
+            // returns a data edge (FLAT, EXTERNAL or SUBSTRING).
+            Some(node) if node.is_btree() => unsafe {
+                edge_data(navigator.init_last(node.btree_unchecked().as_ptr()))
+            },
+            // SAFETY: not a btree, so a data edge (FLAT, EXTERNAL or
+            // SUBSTRING), kept alive by `cord`.
+            Some(node) => unsafe { node.data() },
+        };
+        (Self { navigator, _cord: PhantomData }, last)
     }
+
+    /// The chunk before the last one returned, or empty before the first.
+    #[inline]
+    fn previous(&mut self) -> &'a [u8] {
+        if !self.navigator.is_some() {
+            return &[];
+        }
+        // SAFETY: `new` positioned the navigator on a btree that the borrowed
+        // cord keeps alive and unmutated for `'a`. `previous` returns null
+        // before the first edge and a data edge otherwise.
+        unsafe {
+            let edge = self.navigator.previous();
+            if edge.is_null() { &[] } else { edge_data(edge) }
+        }
+    }
+}
+
+/// Whether `cord` ends with `suffix`, walking backward from its last chunk
+/// (Abseil's `BtreeEndsWith` for a `string_view`). Requires
+/// `cord.len() >= suffix.len()`.
+fn ends_with_slice(cord: &Cord, mut suffix: &[u8]) -> bool {
+    let (mut chunks, mut chunk) = BackwardChunks::new(cord);
+    // While the suffix is longer than the current chunk, the whole chunk
+    // must match the end of the suffix.
+    while suffix.len() > chunk.len() {
+        if chunk.is_empty() {
+            // Ran out of chunks: only reachable if the length precondition
+            // does not hold. Returning here avoids looping forever.
+            return false;
+        }
+        let (rest, tail) = suffix.split_at(suffix.len() - chunk.len());
+        if tail.as_ptr() != chunk.as_ptr() && tail != chunk {
+            return false;
+        }
+        suffix = rest;
+        chunk = chunks.previous();
+    }
+    let tail = &chunk[chunk.len() - suffix.len()..];
+    tail.as_ptr() == suffix.as_ptr() || tail == suffix
+}
+
+/// Whether `cord` ends with `suffix`, walking both backward from their last
+/// chunks (Abseil's `BtreeEndsWith` for two trees). Pieces at the same
+/// address are the same bytes, so a suffix sliced from `cord` costs about a
+/// pointer comparison per chunk. Requires `cord.len() >= suffix.len()`.
+fn ends_with_cord(cord: &Cord, suffix: &Cord) -> bool {
+    let (mut lhs_chunks, mut lhs) = BackwardChunks::new(cord);
+    let (mut rhs_chunks, mut rhs) = BackwardChunks::new(suffix);
+    let mut remaining = suffix.len();
+    while remaining > 0 {
+        if lhs.is_empty() {
+            lhs = lhs_chunks.previous();
+        }
+        if rhs.is_empty() {
+            rhs = rhs_chunks.previous();
+        }
+        // As the chunk boundaries of the two cords may differ, each step
+        // compares as many bytes as the shorter piece holds.
+        let n = lhs.len().min(rhs.len());
+        if n == 0 {
+            // Ran out of chunks: only reachable if the length precondition
+            // does not hold. Returning here avoids looping forever.
+            return false;
+        }
+        let (lhs_rest, lhs_tail) = lhs.split_at(lhs.len() - n);
+        let (rhs_rest, rhs_tail) = rhs.split_at(rhs.len() - n);
+        if lhs_tail.as_ptr() != rhs_tail.as_ptr() && lhs_tail != rhs_tail {
+            return false;
+        }
+        lhs = lhs_rest;
+        rhs = rhs_rest;
+        remaining -= n;
+    }
+    true
 }
 
 /// Whether the bytes at `haystack` start with the chunks of `needle`,
