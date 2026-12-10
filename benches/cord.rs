@@ -404,6 +404,16 @@ fn bench_compare(c: &mut Criterion) {
     g.bench_function("ends_with_fragmented_64KiB", |b| {
         b.iter(|| black_box(&a).ends_with(black_box(&fragmented_suffix)));
     });
+    // A suffix spanning several chunks, and a fragmented suffix that shares
+    // no chunks with `a` (so every byte really is compared).
+    let slice_suffix_8k = &vec[vec.len() - (8 << 10)..];
+    let independent_suffix = fragmented_external(&vec[vec.len() - (64 << 10)..], 777);
+    g.bench_function("ends_with_slice_8KiB", |b| {
+        b.iter(|| black_box(&a).ends_with(black_box(slice_suffix_8k)));
+    });
+    g.bench_function("ends_with_independent_fragmented_64KiB", |b| {
+        b.iter(|| black_box(&a).ends_with(black_box(&independent_suffix)));
+    });
     g.bench_function("vec_eq_baseline", |b| b.iter(|| black_box(&vec) == black_box(&vec)));
     g.finish();
 }
