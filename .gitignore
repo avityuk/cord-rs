@@ -6,3 +6,5 @@
 # `cargo bolero test` puts the corpus when run directly, without --corpus-dir.
 /.fuzz
 /tests/__fuzz__/*/corpus
+# libFuzzer's per-worker logs from `scripts/fuzz.sh TARGET --jobs N`.
+/fuzz-*.log
