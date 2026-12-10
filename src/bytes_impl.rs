@@ -103,11 +103,16 @@ impl From<Cord> for Bytes {
     /// the stack after thousands of round trips. If the same data goes back
     /// and forth repeatedly, copy it once to reset the chain.
     fn from(cord: Cord) -> Self {
-        match cord.as_contiguous() {
+        let bytes = match cord.as_contiguous() {
             Some(flat) if flat.len() <= MAX_INLINE || !cord.is_tree() => Bytes::copy_from_slice(flat),
-            Some(_) => Bytes::from_owner(FlatCord(cord)),
+            Some(_) => return Bytes::from_owner(FlatCord(cord)),
             None => Bytes::from(cord.to_vec()),
-        }
+        };
+        // Drop the cord explicitly: if an owner's destructor panics, a
+        // pending return value would leak (rust-lang/rust#47949), but a local
+        // is still dropped during the unwind.
+        drop(cord);
+        bytes
     }
 }
 
