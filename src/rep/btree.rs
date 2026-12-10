@@ -726,6 +726,9 @@ impl BtreePtr for *mut CordRepBtree {
         unsafe {
             debug_assert!(index >= self.begin());
             debug_assert!(index < self.end());
+            // Also against the array itself: if `end` were ever corrupted past
+            // `MAX_CAPACITY`, the two checks above would still pass.
+            debug_assert!(index < MAX_CAPACITY);
             // SAFETY: the caller guarantees `begin() <= index < end()`, and
             // well-formedness gives `end() <= capacity() == MAX_CAPACITY`, so
             // `index` is inside `edges`. Unchecked like Abseil's `edges_[index]`:
