@@ -1282,7 +1282,9 @@ impl Cord {
                     ))
                 };
                 self.data.set_tree(owned);
-                drop(released);
+                // `released` drops here, at the end of its scope, so the
+                // pending releases run in place: `drop(released)` would
+                // first move the whole buffer (over 400 bytes) into a copy.
             }
             return;
         }
