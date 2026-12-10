@@ -20,6 +20,16 @@ use crate::rep::{CordRep, MAX_INLINE, OwnedRep, RepRef, UniqueRep, small_u8};
 /// that `is_same` relies on.
 const AS_TREE_TAIL: usize = MAX_INLINE + 1 - 8 - core::mem::size_of::<*mut CordRep>();
 
+/// The bytes of a tree value (see `make_tree`) before its pointer is
+/// written: the tag, then zeros. As a single array, rather than `AsTree`'s
+/// separate tag and padding fields, it lets the optimizer keep the first word
+/// of a value built from it whole.
+const TREE_HEADER: [u8; MAX_INLINE + 1] = {
+    let mut bytes = [0; MAX_INLINE + 1];
+    bytes[0] = 1;
+    bytes
+};
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct AsTree {
@@ -197,9 +207,19 @@ impl InlineData {
     #[inline]
     pub(crate) fn clone_with_ref(&self) -> Self {
         if self.is_tree() {
+            let rep = self.as_tree();
             // SAFETY: the tree is live per `self`'s invariant; incrementing
             // its refcount shares it with the returned copy.
-            unsafe { crate::rep::RepPtr::ref_inc(self.as_tree()) };
+            unsafe { crate::rep::RepPtr::ref_inc(rep) };
+            // The copy is built from `rep`, loaded before the increment, as
+            // Abseil's `InlineRep` copy constructor does: copying `*self`
+            // here would read it again after the atomic, and x86 cannot
+            // perform a load ahead of a locked instruction. Every tree value
+            // is what `make_tree` writes (the tag, zeros, the pointer), so
+            // this is the same 16 bytes as `*self`.
+            let mut copy = Self { bytes: TREE_HEADER };
+            copy.tree.rep = rep;
+            return copy;
         }
         *self
     }
@@ -477,6 +497,20 @@ mod tests {
         assert!(copy.is_same(&d));
         assert_eq!(InlineData::from_tree(unsafe { OwnedRep::from_raw(fake2) }).as_tree(), fake2);
         assert!(InlineData::from_tree(unsafe { OwnedRep::from_raw(fake2) }).is_same(&d));
+    }
+
+    #[test]
+    fn clone_with_ref_is_a_bitwise_copy() {
+        // `clone_with_ref` rebuilds a tree value from its pointer instead of
+        // copying it, which must give the same 16 bytes (`is_same` relies on
+        // it, e.g. for `compare` of two clones).
+        for len in [0, 1, MAX_INLINE, MAX_INLINE + 1, 1000] {
+            let cord = crate::Cord::from(&[0xab; 1000][..len]);
+            let clone = crate::Cord { data: cord.data.clone_with_ref() };
+            assert_eq!(clone.data.is_tree(), len > MAX_INLINE, "length {len}");
+            assert!(clone.data.is_same(&cord.data), "length {len}");
+            assert_eq!(clone, cord);
+        }
     }
 
     #[test]
