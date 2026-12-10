@@ -413,10 +413,14 @@ environment.
    release, with notes generated from the merged pull requests (marked as a
    pre-release for a tag like `v0.2.0-rc.1`).
 
-If `verify` fails, nothing was published: fix it on main, then move the tag
-(`git tag -fa vX.Y.Z -m ... <commit> && git push -f origin vX.Y.Z`) or bump
-to the next version. If `publish` fails after the crate is on crates.io,
-"Re-run failed jobs" skips the publish and finishes the GitHub release.
+Tags are released one at a time, in the order they were pushed.
+
+If `verify` fails before anything is published, fix it on main, then move
+the tag (`git tag -fa vX.Y.Z -m ... <commit> && git push -f origin vX.Y.Z`)
+or bump to the next version. If `publish` fails after the crate is on
+crates.io, "Re-run failed jobs" skips the publish and finishes the GitHub
+release. A version already on crates.io counts as published only from the
+tagged commit itself (the `.cargo_vcs_info.json` in the published package
+records its commit); from any other commit `verify` fails, because
 crates.io versions can't be deleted or overwritten, only yanked
-(`cargo yank --version X.Y.Z`), so a broken release is fixed by publishing
-the next one.
+(`cargo yank --version X.Y.Z`). Release the next version instead.
