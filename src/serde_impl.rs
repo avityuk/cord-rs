@@ -51,9 +51,10 @@ impl<'de> Visitor<'de> for CordVisitor {
     /// once, into memory the cord adopts, and no intermediate `Vec` is
     /// staged.
     ///
-    /// While nothing has been committed to the cord yet, an undersized head
-    /// buffer is grown by copying rather than frozen into the tree as a
-    /// short chunk — but the growth is geometric (quadrupling the buffer's
+    /// A buffer that fills up while still undersized — the head buffer
+    /// under an absent hint, or any buffer sized from a hint that turned out
+    /// to under-report — is grown by copying rather than frozen into the
+    /// tree as a short chunk — but the growth is geometric (quadrupling the buffer's
     /// capacity each time it fills, capped at
     /// [`CordBuffer::DEFAULT_MAX_CAPACITY`]), not a single jump straight to
     /// full size. That keeps a small value's transient buffer small too: a
@@ -88,11 +89,12 @@ impl<'de> Visitor<'de> for CordVisitor {
             let next = fill(&mut seq, &mut buffer)?;
             consumed += buffer.len() - before;
             let Some(byte) = next else { break };
-            if cord.is_empty() && buffer.capacity() < CordBuffer::DEFAULT_MAX_CAPACITY {
-                // Nothing has been committed to the tree yet, so an
-                // under-sized first buffer (an absent hint, or one that
-                // under-reports) can still be replaced rather than frozen
-                // into the tree as a short chunk. Quadruple the capacity
+            if buffer.capacity() < CordBuffer::DEFAULT_MAX_CAPACITY {
+                // An under-sized buffer (an absent hint, or one that
+                // under-reports) is replaced rather than frozen into the tree
+                // as a short chunk — not just the head buffer: one sized from
+                // what the hint said was left can fill early too (GitHub
+                // issue #26). Quadruple the capacity
                 // instead of jumping straight to full size, so a value that
                 // turns out to be small never pins a large buffer even
                 // transiently.
@@ -104,10 +106,10 @@ impl<'de> Visitor<'de> for CordVisitor {
                 // The hint is trusted only for as long as it lasts: while it
                 // still predicts more bytes the next buffer is sized to fit
                 // exactly what is left, and once it is used up (or was never
-                // there) every further buffer is a full-size chunk. This
-                // branch is also where a head buffer that has finished
-                // growing (capacity == DEFAULT_MAX_CAPACITY) starts being
-                // committed instead of grown further.
+                // there) every further buffer is a full-size chunk. Only a
+                // full-size buffer (capacity == DEFAULT_MAX_CAPACITY) reaches
+                // this branch, so every committed chunk but the last is
+                // full, as with `Cord::from(&[u8])`.
                 let want = match hint.map(|total| total.saturating_sub(consumed)) {
                     Some(remaining) if remaining != 0 => remaining,
                     _ => CordBuffer::DEFAULT_MAX_CAPACITY,
