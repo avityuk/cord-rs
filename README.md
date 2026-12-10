@@ -327,9 +327,11 @@ The core is a reference-counted tree in the abseil tradition and uses
   `cord_data_edge_test.cc`), rewritten against the Rust API; like the rest of
   the crate they derive from Apache-2.0 licensed Abseil code (see `NOTICE`).
 - A model test runs random operation sequences (append, prepend, slice,
-  split, advance, truncate, clone, make_contiguous, cursor reads, ...) on
-  several cords sharing structure, against `Vec<u8>` oracles, validating the
-  tree after every step. It is a [bolero] harness: `cargo test` runs it on
+  split, advance, truncate, clone, make_contiguous, cursor reads, zero-copy
+  conversions in and out, serde, ...) on several cords sharing structure,
+  against `Vec<u8>` oracles, validating the tree after every step and
+  checking iteration from both ends, ranges, comparisons and memory
+  accounting along the way. It is a [bolero] harness: `cargo test` runs it on
   random inputs, and CI also runs it under a coverage-guided fuzzer
   (libFuzzer with AddressSanitizer). Two more harnesses do the same for
   `Cursor` (reads and seeks) and `CordBuffer` (writes, capacities, append
