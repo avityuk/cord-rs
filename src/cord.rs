@@ -1789,7 +1789,11 @@ impl Cord {
                     return tail.as_ptr() == chunk.as_ptr() || tail == chunk;
                 }
             }
-            return ends_with_slice(self, chunk);
+            debug_assert_eq!(chunk.len(), suffix_size);
+            // SAFETY: `my_size >= suffix_size` was checked above, and every
+            // (sealed, in-crate) `CordLike` returns all of its `len()` bytes
+            // from `single_chunk`.
+            return unsafe { ends_with_slice(self, chunk) };
         }
         let Some(suffix_cord) = suffix.as_cord() else {
             // Every non-`Cord` `CordLike` is a single chunk; this forward walk
@@ -1798,7 +1802,10 @@ impl Cord {
             position.advance_bytes(my_size - suffix_size);
             return is_subcord_at(&mut position, suffix.chunks());
         };
-        self.data.is_same(&suffix_cord.data) || ends_with_cord(self, suffix_cord)
+        // SAFETY: `my_size >= suffix_size` was checked above, and
+        // `suffix_size` is `suffix_cord.len()`: `as_cord` returns the
+        // suffix itself.
+        self.data.is_same(&suffix_cord.data) || unsafe { ends_with_cord(self, suffix_cord) }
     }
 
     /// Compares the cord with `rhs` lexicographically as sequences of
@@ -2023,6 +2030,9 @@ fn is_slice_at(mut position: Cursor<'_>, mut needle: &[u8]) -> bool {
 ///
 /// Lighter than reversing [`Chunks`]: a single navigator positioned by
 /// `init_last` and stepped back with `previous`, with no byte accounting.
+/// Created empty and positioned in place by [`last`](Self::last), rather
+/// than returned positioned: moving the navigator's path out of a
+/// constructor costs a copy of the whole stack on every call.
 struct BackwardChunks<'a> {
     /// Navigator over the cord's btree; empty for a cord of one chunk.
     navigator: CordRepBtreeNavigator,
@@ -2030,61 +2040,76 @@ struct BackwardChunks<'a> {
 }
 
 impl<'a> BackwardChunks<'a> {
-    /// Positions at the last chunk of `cord` and returns it with the
-    /// walker. The last chunk is empty only for an empty cord.
+    /// A walker that `last` has not positioned yet.
     #[inline]
-    fn new(cord: &'a Cord) -> (Self, &'a [u8]) {
-        let mut navigator = CordRepBtreeNavigator::new();
-        let last = match cord.tree_ref() {
+    const fn new() -> Self {
+        Self { navigator: CordRepBtreeNavigator::new(), _cord: PhantomData }
+    }
+
+    /// Positions at the last chunk of `cord` and returns it. The last chunk
+    /// is empty only for an empty cord.
+    #[inline]
+    fn last(&mut self, cord: &'a Cord) -> &'a [u8] {
+        match cord.tree_ref() {
             None => cord.data.inline_slice(),
             // SAFETY: the tag was checked, and `cord` keeps the tree alive and
             // unmutated for `'a`. A tree rep is never empty, so `init_last`
             // returns a data edge (FLAT, EXTERNAL or SUBSTRING).
             Some(node) if node.is_btree() => unsafe {
-                edge_data(navigator.init_last(node.btree_unchecked().as_ptr()))
+                edge_data(self.navigator.init_last(node.btree_unchecked().as_ptr()))
             },
             // SAFETY: not a btree, so a data edge (FLAT, EXTERNAL or
             // SUBSTRING), kept alive by `cord`.
             Some(node) => unsafe { node.data() },
-        };
-        (Self { navigator, _cord: PhantomData }, last)
+        }
     }
 
-    /// The chunk before the last one returned, or empty before the first.
+    /// The chunk before the last one returned. Never empty: a btree has no
+    /// empty data edges.
+    ///
+    /// # Safety
+    ///
+    /// [`last`](Self::last) must have been called, and the cord must have a
+    /// chunk before the last one returned. A cord with more than one chunk
+    /// is a btree, so this also means `last` positioned the navigator.
     #[inline]
-    fn previous(&mut self) -> &'a [u8] {
-        if !self.navigator.is_some() {
-            return &[];
-        }
-        // SAFETY: `new` positioned the navigator on a btree that the borrowed
-        // cord keeps alive and unmutated for `'a`. `previous` returns null
-        // before the first edge and a data edge otherwise.
+    unsafe fn previous(&mut self) -> &'a [u8] {
+        debug_assert!(self.navigator.is_some());
+        // SAFETY: per this fn's contract, `last` positioned the navigator on
+        // a btree that the borrowed cord keeps alive and unmutated for `'a`,
+        // and an earlier chunk exists, so `previous` returns a data edge
+        // rather than null.
         unsafe {
             let edge = self.navigator.previous();
-            if edge.is_null() { &[] } else { edge_data(edge) }
+            debug_assert!(!edge.is_null());
+            edge_data(edge)
         }
     }
 }
 
 /// Whether `cord` ends with `suffix`, walking backward from its last chunk
-/// (Abseil's `BtreeEndsWith` for a `string_view`). Requires
-/// `cord.len() >= suffix.len()`.
-fn ends_with_slice(cord: &Cord, mut suffix: &[u8]) -> bool {
-    let (mut chunks, mut chunk) = BackwardChunks::new(cord);
+/// (Abseil's `BtreeEndsWith` for a `string_view`).
+///
+/// # Safety
+///
+/// `cord.len() >= suffix.len()`: the walk steps back a chunk whenever bytes
+/// of `suffix` are left to match, without checking that one exists.
+unsafe fn ends_with_slice(cord: &Cord, mut suffix: &[u8]) -> bool {
+    let mut chunks = BackwardChunks::new();
+    let mut chunk = chunks.last(cord);
     // While the suffix is longer than the current chunk, the whole chunk
-    // must match the end of the suffix.
+    // must match the end of the suffix. Loop invariant: `cord` holds at
+    // least `suffix.len()` bytes up to the end of `chunk` (true at the
+    // start by this fn's contract), so `chunk` is not empty here.
     while suffix.len() > chunk.len() {
-        if chunk.is_empty() {
-            // Ran out of chunks: only reachable if the length precondition
-            // does not hold. Returning here avoids looping forever.
-            return false;
-        }
         let (rest, tail) = suffix.split_at(suffix.len() - chunk.len());
         if tail.as_ptr() != chunk.as_ptr() && tail != chunk {
             return false;
         }
         suffix = rest;
-        chunk = chunks.previous();
+        // SAFETY: by the loop invariant, the cord holds at least
+        // `rest.len() > 0` bytes before `chunk`, so an earlier chunk exists.
+        chunk = unsafe { chunks.previous() };
     }
     let tail = &chunk[chunk.len() - suffix.len()..];
     tail.as_ptr() == suffix.as_ptr() || tail == suffix
@@ -2093,26 +2118,37 @@ fn ends_with_slice(cord: &Cord, mut suffix: &[u8]) -> bool {
 /// Whether `cord` ends with `suffix`, walking both backward from their last
 /// chunks (Abseil's `BtreeEndsWith` for two trees). Pieces at the same
 /// address are the same bytes, so a suffix sliced from `cord` costs about a
-/// pointer comparison per chunk. Requires `cord.len() >= suffix.len()`.
-fn ends_with_cord(cord: &Cord, suffix: &Cord) -> bool {
-    let (mut lhs_chunks, mut lhs) = BackwardChunks::new(cord);
-    let (mut rhs_chunks, mut rhs) = BackwardChunks::new(suffix);
+/// pointer comparison per chunk.
+///
+/// # Safety
+///
+/// `cord.len() >= suffix.len()`: both walks step back a chunk whenever bytes
+/// are left to compare, without checking that one exists.
+unsafe fn ends_with_cord(cord: &Cord, suffix: &Cord) -> bool {
+    let mut lhs_chunks = BackwardChunks::new();
+    let mut rhs_chunks = BackwardChunks::new();
+    let mut lhs = lhs_chunks.last(cord);
+    let mut rhs = rhs_chunks.last(suffix);
+    // `remaining` bytes of `suffix` are left to compare: those of `rhs` and
+    // of the chunks before it. `cord` holds at least as many in `lhs` and
+    // the chunks before it, by this fn's contract.
     let mut remaining = suffix.len();
     while remaining > 0 {
         if lhs.is_empty() {
-            lhs = lhs_chunks.previous();
+            // SAFETY: `cord` holds at least `remaining > 0` bytes up to the
+            // end of the exhausted `lhs`, so an earlier chunk exists.
+            lhs = unsafe { lhs_chunks.previous() };
         }
         if rhs.is_empty() {
-            rhs = rhs_chunks.previous();
+            // SAFETY: as above, for the `remaining` bytes of `suffix`.
+            rhs = unsafe { rhs_chunks.previous() };
         }
         // As the chunk boundaries of the two cords may differ, each step
-        // compares as many bytes as the shorter piece holds.
+        // compares as many bytes as the shorter piece holds: at least one,
+        // as neither is empty, and at most `remaining`, all of `rhs` being
+        // left to compare.
         let n = lhs.len().min(rhs.len());
-        if n == 0 {
-            // Ran out of chunks: only reachable if the length precondition
-            // does not hold. Returning here avoids looping forever.
-            return false;
-        }
+        debug_assert!(n != 0 && n <= remaining);
         let (lhs_rest, lhs_tail) = lhs.split_at(lhs.len() - n);
         let (rhs_rest, rhs_tail) = rhs.split_at(rhs.len() - n);
         if lhs_tail.as_ptr() != rhs_tail.as_ptr() && lhs_tail != rhs_tail {
