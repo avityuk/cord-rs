@@ -374,3 +374,45 @@ fn make_contiguous_flattens_every_shape() {
     let mut inline = Cord::from("xyz");
     assert_eq!(inline.make_contiguous(), b"xyz");
 }
+
+/// Every slice of up to `MAX_INLINE` (15) bytes, at every offset, of every
+/// representation: a flat, an external, a substring, and btrees with large
+/// chunks (copied from one edge), small uneven chunks (ranges crossing
+/// edges inside a leaf), and single-byte chunks in a tall tree (ranges
+/// crossing leaf boundaries). Each result must be inline and hold the
+/// right bytes.
+#[test]
+fn small_slices_of_every_representation_are_inline_and_correct() {
+    let bytes: Vec<u8> = (0..200usize).map(|i| (i * 31 % 251) as u8).collect();
+    let mut padded = vec![b'<'];
+    padded.extend_from_slice(&bytes);
+    padded.push(b'>');
+    let mut uneven = Cord::new();
+    let mut rest = &bytes[..];
+    let mut n = 1;
+    while !rest.is_empty() {
+        let k = n.min(rest.len());
+        uneven.append(internal::make_external(&rest[..k]));
+        rest = &rest[k..];
+        n = n % 11 + 2;
+    }
+    let shapes = [
+        ("flat", Cord::copy_from_slice(&bytes)),
+        ("external", internal::make_external(&bytes)),
+        ("substring", internal::make_substring(&internal::make_external(&padded), 1, bytes.len())),
+        ("btree_large_chunks", common::make_fragmented_cord(bytes.chunks(64))),
+        ("btree_uneven_chunks", uneven),
+        ("btree_single_bytes", common::make_fragmented_cord(bytes.chunks(1))),
+    ];
+    for (shape, cord) in &shapes {
+        assert_eq!(cord.to_vec(), bytes, "{shape}");
+        for len in 1..=15 {
+            for pos in 0..=bytes.len() - len {
+                let sub = cord.slice(pos..pos + len);
+                assert!(!internal::is_tree(&sub), "{shape}: slice {pos}..+{len} is not inline");
+                assert_eq!(sub.to_vec(), &bytes[pos..pos + len], "{shape}: slice {pos}..+{len}");
+            }
+        }
+    }
+    assert!(internal::btree_height(&shapes[5].1).is_some_and(|h| h >= 2), "single-byte tree must be tall");
+}
