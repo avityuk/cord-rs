@@ -155,7 +155,12 @@ fn rep_from_owned<O: StableBytes>(owner: O, capacity: usize) -> OwnedRep {
     if bytes.len() <= MAX_BYTES_TO_COPY || bytes.len() < capacity / 2 {
         // Short: copy to avoid the external node overhead.
         // Wasteful: copy to avoid pinning too much unused memory.
-        return new_tree(bytes, 0);
+        let rep = new_tree(bytes, 0);
+        // Drop the owner explicitly: if its destructor panics, a pending
+        // return value would leak (rust-lang/rust#47949), but a local is
+        // still dropped during the unwind.
+        drop(owner);
+        return rep;
     }
     // SAFETY: `CordRepExternal::create` returns a fresh non-empty rep.
     unsafe { OwnedRep::from_raw(CordRepExternal::create(owner)) }
@@ -2328,7 +2333,12 @@ impl From<Cord> for Vec<u8> {
             // and `take_tree` transfers this call the final owned reference.
             return unsafe { CordRepExternal::into_global_vec(owned) };
         }
-        cord.to_vec()
+        let vec = cord.to_vec();
+        // Drop the cord explicitly: if an owner's destructor panics, a
+        // pending return value would leak (rust-lang/rust#47949), but a local
+        // is still dropped during the unwind.
+        drop(cord);
+        vec
     }
 }
 

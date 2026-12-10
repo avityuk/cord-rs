@@ -817,6 +817,44 @@ fn truncate_keeps_the_prefix_when_a_discarded_owner_panics() {
     }
 }
 
+/// A cord of two edges, the first owned by a `PanicOnDrop`, and its bytes.
+fn cord_with_a_panicking_owner() -> (Cord, Vec<u8>) {
+    let mut cord = Cord::from_owner(PanicOnDrop(vec![1; 600]));
+    cord.append(vec![2u8; 600]);
+    let mut bytes = vec![1u8; 600];
+    bytes.extend_from_slice(&[2u8; 600]);
+    assert!(cord.as_contiguous().is_none());
+    (cord, bytes)
+}
+
+#[test]
+fn into_vec_does_not_leak_when_an_owner_panics() {
+    // Regression test for GitHub issue #23: the copy was built and then the
+    // cord dropped; a panicking owner destructor leaked the pending return
+    // value. Only Miri's leak checker sees the leak.
+    let (cord, _) = cord_with_a_panicking_owner();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || Vec::from(cord)));
+    assert!(result.is_err(), "the owner's panic propagates");
+    let (cord, _) = cord_with_a_panicking_owner();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || Box::<[u8]>::from(cord)));
+    assert!(result.is_err(), "the owner's panic propagates");
+}
+
+#[cfg(feature = "bytes")]
+#[test]
+fn bytes_conversions_do_not_leak_when_an_owner_panics() {
+    // Regression test for GitHub issue #23, `bytes` side. Cord -> Bytes
+    // copies a fragmented cord and then dropped it; Bytes -> Cord copies a
+    // short `Bytes` and then dropped it. Only Miri's leak checker sees the
+    // leaks.
+    let (cord, _) = cord_with_a_panicking_owner();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || bytes::Bytes::from(cord)));
+    assert!(result.is_err(), "the owner's panic propagates");
+    let src = bytes::Bytes::from_owner(PanicOnDrop(vec![7; 100]));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || Cord::from(src)));
+    assert!(result.is_err(), "the owner's panic propagates");
+}
+
 #[test]
 fn dropping_a_tree_with_a_panicking_owner_releases_everything_else() {
     // A panicking owner destructor propagates out of `drop`, but the rest of
