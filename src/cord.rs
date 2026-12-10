@@ -20,7 +20,7 @@ use crate::rep::btree::{BtreePtr, CordRepBtree, DeferredRelease, as_btree};
 use crate::rep::external::{CordRepExternal, GlobalBytes, StableBytes};
 use crate::rep::flat::{self, MAX_FLAT_LENGTH};
 use crate::rep::{
-    self, CordRep, CordRepSubstring, MAX_BYTES_TO_COPY, MAX_INLINE, OwnedRep, RepPtr, RepRef, unref,
+    self, CordRep, CordRepSubstring, MAX_BYTES_TO_COPY, MAX_INLINE, OwnedRep, RepPtr, RepRef, RepView, unref,
 };
 use crate::source::{CordIndex, CordLike, CordSource};
 
@@ -963,6 +963,14 @@ impl Cord {
         if data.len() <= MAX_INLINE {
             return Self::from_inline(data);
         }
+        Self::copy_from_slice_to_tree(data)
+    }
+
+    /// The tree half of [`copy_from_slice`](Self::copy_from_slice), kept
+    /// out of line: inlined, the whole tree builder lands in every caller
+    /// and its register pressure costs the inline path a full prologue.
+    #[inline(never)]
+    fn copy_from_slice_to_tree(data: &[u8]) -> Self {
         Self::from_owned_rep(new_tree(data, 0))
     }
 
@@ -1335,11 +1343,7 @@ impl Cord {
             return Cord::from_inline(&self.data.inline_slice()[pos..pos + new_size]);
         };
         if new_size <= MAX_INLINE {
-            let mut it = ForwardChunks::new(self);
-            it.advance_bytes(pos);
-            // `it` is discarded right here, so the final positioning
-            // update would be dead work.
-            return Cord { data: it.gather_inline::<false>(new_size) };
+            return Cord { data: self.gather_inline_at(tree, pos, new_size) };
         }
         // SAFETY: `tree` is live; `sub_tree` / `substring` return a new
         // reference.
@@ -1353,6 +1357,65 @@ impl Cord {
             OwnedRep::from_raw(rep)
         };
         Cord::from_owned_rep(owned)
+    }
+
+    /// Copies the `n <= MAX_INLINE` bytes at `pos` of `tree` (`self`'s
+    /// tree) into inline data. Descends straight to the data edge holding
+    /// `pos` and copies from it and the edges after it in the same leaf;
+    /// only a range that crosses into the next leaf pays for a general
+    /// chunk position.
+    fn gather_inline_at(&self, tree: RepRef<'_>, pos: usize, n: usize) -> InlineData {
+        debug_assert!(n <= MAX_INLINE && pos + n <= tree.len());
+        let RepView::Btree(mut node) = tree.view() else {
+            // SAFETY: not a btree, so a data edge (FLAT, EXTERNAL or
+            // SUBSTRING).
+            let data = unsafe { tree.data() };
+            return InlineData::inline_from(&data[pos..pos + n]);
+        };
+        let mut offset = pos;
+        let (leaf, mut index) = loop {
+            // SAFETY: `offset < node.len()`: it starts as `pos < pos + n <=
+            // tree.len()` (n >= 1 here, as the caller returned early for an
+            // empty range) and stays inside the edge `index_of` picked on
+            // each step down.
+            let position = unsafe { node.index_of(offset) };
+            offset = position.n;
+            if node.height() == 0 {
+                break (node, position.index);
+            }
+            // SAFETY: a non-leaf's edges are btree nodes of one lesser
+            // height, and `index_of` returned an index in `[begin(), end())`.
+            node = unsafe { node.edge(position.index).btree_unchecked() };
+        };
+        // SAFETY: a leaf and an in-range index, as above.
+        let chunk = unsafe { leaf.data(index) };
+        if let Some(bytes) = chunk.get(offset..offset + n) {
+            return InlineData::inline_from(bytes);
+        }
+        // The range crosses edges: collect it from this leaf's edges.
+        let mut buffer = [0u8; MAX_INLINE];
+        let mut filled = 0;
+        let mut chunk = &chunk[offset..];
+        loop {
+            let k = chunk.len().min(n - filled);
+            buffer[filled..filled + k].copy_from_slice(&chunk[..k]);
+            filled += k;
+            if filled == n {
+                return InlineData::inline_from(&buffer[..n]);
+            }
+            index += 1;
+            if index == leaf.end() {
+                break;
+            }
+            // SAFETY: a leaf, and `index < end()` was just checked.
+            chunk = unsafe { leaf.data(index) };
+        }
+        // It continues in the next leaf.
+        let mut it = ForwardChunks::new(self);
+        it.advance_bytes(pos);
+        // `it` is discarded right here, so the final positioning update
+        // would be dead work.
+        it.gather_inline::<false>(n)
     }
 
     /// Splits the cord into two at `at`: `self` keeps `[0, at)` and the
@@ -1758,6 +1821,13 @@ impl Cord {
                 return self.data.compare(&rhs_cord.data);
             }
         }
+        self.compare_general(rhs)
+    }
+
+    /// [`compare`](Self::compare) past its shared and inline fast paths,
+    /// kept out of line so those stay free of this path's prologue.
+    #[inline(never)]
+    fn compare_general<R: CordLike + ?Sized>(&self, rhs: &R) -> Ordering {
         let lhs_size = self.len();
         let rhs_size = rhs.len();
         if lhs_size == rhs_size {

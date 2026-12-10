@@ -137,21 +137,41 @@ impl InlineData {
     }
 
     /// Builds a fresh inline value holding `data`. Requires
-    /// `data.len() <= MAX_INLINE`. One zero store plus one fused
-    /// copy-and-zero.
+    /// `data.len() <= MAX_INLINE`.
+    ///
+    /// The tag and the zero-padded bytes are assembled in one integer from
+    /// two overlapping loads, then stored whole. Writing them into the
+    /// value's storage instead, with stores at length-dependent offsets,
+    /// makes the optimizer split the storage along those offsets: every
+    /// later move of the value then copies it in 1/2/4/8-byte pieces, and
+    /// reloading bytes just written by differently sized stores stalls
+    /// store-to-load forwarding (several ns per move in a tight loop).
     #[inline]
     pub(crate) fn inline_from(data: &[u8]) -> Self {
-        debug_assert!(data.len() <= MAX_INLINE);
-        let mut this = Self::new();
-        // SAFETY: `data.len() <= MAX_INLINE` (asserted above) and the
-        // destination is the 15-byte tail; `NULLIFY_TAIL` zero-fills
-        // `tail[len..]`, so all 15 bytes end up written in one branchless
-        // copy-and-zero operation instead of a copy followed by a fill.
-        unsafe {
-            crate::rep::small_memmove::<true>(this.tail_mut().as_mut_ptr(), data.as_ptr(), data.len());
-        }
-        this.set_inline_size(data.len());
-        this
+        let n = data.len();
+        debug_assert!(n <= MAX_INLINE);
+        // Little-endian value of `data`, zero above byte `n`. The two
+        // loads overlap when `n` is not a power of two; overlapping bytes
+        // are equal, so OR-ing them in is exact.
+        let value = if n >= 8 {
+            let lo = u64::from_le_bytes(data[..8].try_into().unwrap());
+            let hi = u64::from_le_bytes(data[n - 8..].try_into().unwrap());
+            u128::from(lo) | (u128::from(hi) << ((n - 8) * 8))
+        } else if n >= 4 {
+            let lo = u32::from_le_bytes(data[..4].try_into().unwrap());
+            let hi = u32::from_le_bytes(data[n - 4..].try_into().unwrap());
+            u128::from(lo) | (u128::from(hi) << ((n - 4) * 8))
+        } else if n != 0 {
+            u128::from(data[0])
+                | (u128::from(data[n / 2]) << (n / 2 * 8))
+                | (u128::from(data[n - 1]) << ((n - 1) * 8))
+        } else {
+            0
+        };
+        // Byte 0 is the tag (`size << 1`, see `set_inline_size`), bytes
+        // 1..=15 the data; `to_le_bytes` keeps that order on any target.
+        let bits = (value << 8) | u128::from(small_u8(n << 1));
+        Self { bytes: bits.to_le_bytes() }
     }
 
     /// Releases any held tree reference and resets only the tag byte, so
@@ -399,6 +419,24 @@ impl Default for InlineData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `inline_from` lays out every length exactly as the byte-wise
+    /// definition: tag `len << 1`, the data, then a zero tail.
+    #[test]
+    fn inline_from_matches_bytewise_layout_for_every_length() {
+        let src: [u8; MAX_INLINE] = core::array::from_fn(|i| 0xA0 + small_u8(i));
+        for len in 0..=MAX_INLINE {
+            let d = InlineData::inline_from(&src[..len]);
+            let mut expected = [0u8; MAX_INLINE + 1];
+            expected[0] = small_u8(len << 1);
+            expected[1..=len].copy_from_slice(&src[..len]);
+            // SAFETY: all 16 bytes are always initialized.
+            assert_eq!(unsafe { d.bytes }, expected, "len {len}");
+            assert!(!d.is_tree());
+            assert_eq!(d.inline_size(), len);
+            assert_eq!(d.inline_slice(), &src[..len]);
+        }
+    }
 
     #[test]
     fn inline_roundtrip() {
