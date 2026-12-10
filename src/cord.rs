@@ -1628,12 +1628,18 @@ impl Cord {
         if index >= self.len() {
             return None;
         }
-        Some(*self.byte_ref(index))
+        // SAFETY: `index < len()`, checked just above.
+        Some(*unsafe { self.byte_ref(index) })
     }
 
-    /// Returns a reference to the byte at `index`. Requires `index < len()`.
+    /// Returns a reference to the byte at `index`.
+    ///
+    /// # Safety
+    ///
+    /// `index < self.len()`. The final byte reads are unchecked and rely on
+    /// it (only a `debug_assert!` checks it here).
     #[inline]
-    fn byte_ref(&self, index: usize) -> &u8 {
+    unsafe fn byte_ref(&self, index: usize) -> &u8 {
         debug_assert!(index < self.len());
         let Some(mut rep) = self.tree_ref() else {
             // SAFETY: `index < len()` (this fn's precondition), and an inline
@@ -2277,7 +2283,8 @@ impl Index<usize> for Cord {
         if index >= len {
             index_out_of_bounds(index, len);
         }
-        self.byte_ref(index)
+        // SAFETY: `index < len`, checked just above.
+        unsafe { self.byte_ref(index) }
     }
 }
 
