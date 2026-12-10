@@ -20,11 +20,24 @@ use crate::rep::{CordRep, MAX_INLINE, OwnedRep, RepRef, UniqueRep, small_u8};
 /// that `is_same` relies on.
 const AS_TREE_TAIL: usize = MAX_INLINE + 1 - 8 - core::mem::size_of::<*mut CordRep>();
 
+/// Bytes between the tag word and the rep pointer: none on 64-bit targets,
+/// 4 on 32-bit ones, so the rep pointer sits at byte 8 on every target.
+const AS_TREE_PAD: usize = 8 - core::mem::size_of::<usize>();
+
+/// The tag word of a tree: `1` in byte 0 (the tag byte read by
+/// [`InlineData::tag`]), zero in the rest of the word, on any endianness.
+const AS_TREE_TAG: usize = 1usize.to_le();
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct AsTree {
-    tag: u8,
-    _pad: [u8; 7],
+    /// [`AS_TREE_TAG`]: the tag byte and the padding after it, written as
+    /// one word so that `make_tree` stores it whole (like Abseil's
+    /// `cordz_info` word). Byte-sized pieces at mixed offsets cannot be
+    /// store-forwarded to a 16-byte load of the value right after (a move),
+    /// which then stalls.
+    tag: usize,
+    _pad: [u8; AS_TREE_PAD],
     rep: *mut CordRep,
     _tail: [u8; AS_TREE_TAIL],
 }
@@ -39,6 +52,7 @@ pub(crate) union InlineData {
 
 const _: () = assert!(core::mem::size_of::<InlineData>() == MAX_INLINE + 1);
 const _: () = assert!(core::mem::size_of::<AsTree>() == MAX_INLINE + 1);
+const _: () = assert!(core::mem::offset_of!(AsTree, rep) == 8);
 
 /// The checked, safe view of an [`InlineData`]'s union: the result of
 /// [`InlineData::view`].
@@ -106,7 +120,7 @@ impl InlineData {
     #[inline]
     fn make_tree(&mut self, rep: *mut CordRep) {
         debug_assert!(!rep.is_null());
-        self.tree = AsTree { tag: 1, _pad: [0; 7], rep, _tail: [0; AS_TREE_TAIL] };
+        self.tree = AsTree { tag: AS_TREE_TAG, _pad: [0; AS_TREE_PAD], rep, _tail: [0; AS_TREE_TAIL] };
     }
 
     /// Adopts `rep` as this value's tree, overwriting whatever was here
