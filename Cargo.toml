@@ -24,6 +24,7 @@ include = [
     "benches/**",
     "scripts/*.sh",
     "README.md",
+    "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE",
     "NOTICE",
