@@ -49,16 +49,18 @@ jobs:
     env:
       CORPUS: .fuzz/${{ matrix.target }}/corpus
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # See ci.yml's `fuzz` job for `--no-default-features`.
       - run: cargo install cargo-bolero --locked --no-default-features
       # The same cache entries as ci.yml's `fuzz` job. Scheduled runs save
       # them under the default branch, where pull-request runs can restore
       # them too. Restored and saved as separate steps so that a crashing run
       # still saves what it found.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.CORPUS }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -85,12 +87,12 @@ jobs:
           echo "corpus: $(ls "$CORPUS" | wc -l) inputs, $(ls "$copy" | wc -l) after reducing"
           rm -rf "$CORPUS"
           mv "$copy" "$CORPUS"
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: always() && hashFiles(format('{0}/*', env.CORPUS)) != ''
         with:
           path: ${{ env.CORPUS }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: fuzz-crashes-${{ matrix.target }}
