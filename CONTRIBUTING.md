@@ -27,6 +27,7 @@ needs nothing beyond stable ≥ 1.95.
 | `benches/cord.rs` | Criterion benchmarks |
 | `scripts/` | `check.sh` (fast gate), `miri.sh`, `sanitize.sh`, `fuzz.sh`, `hooks/pre-commit` |
 | `ci/no_std_bin/` | A standalone crate (own `[workspace]`, not a member of this one): a real linked bare-metal `no_std` binary, see "The `no_std` binary" below |
+| `AGENTS.md` (`CLAUDE.md` and `GEMINI.md` link to it) | Short guidance for AI coding agents: the commands and conventions from this file that matter most |
 
 ## Before every commit
 
@@ -116,6 +117,39 @@ MIRI_TARGET=s390x-unknown-linux-gnu scripts/miri.sh   # + big-endian lib/API leg
 This is not part of the required set above (it would roughly double every
 local pre-push run); CI runs it unconditionally instead, as its own
 `miri (s390x)` job.
+
+## Commit and pull request titles
+
+Titles follow [Conventional Commits](https://www.conventionalcommits.org/):
+
+```text
+<type>[(<scope>)][!]: <description>
+```
+
+| Type | For | Version bump (below 1.0) |
+|---|---|---|
+| `fix` | a bug fix, including a soundness fix | patch |
+| `feat` | a new public API or behavior | patch (minor from 1.0) |
+| `perf` | a speed or memory improvement with no behavior change | none on its own |
+| `refactor` | restructuring with no behavior change | none |
+| `test` | tests, harnesses, fuzz targets | none |
+| `docs` | documentation only, including rustdoc | none |
+| `ci` | workflows and `scripts/` | none |
+| `build` | `Cargo.toml`, dependencies, lockfiles | none |
+| `chore` | anything else, such as a release's version bump | none |
+
+- **Breaking changes** add `!` after the type or scope (`feat!: ...`), plus
+  a `BREAKING CHANGE: ...` footer in the body saying what breaks and how
+  to migrate. Below 1.0 that means a minor release (0.1.x to 0.2.0).
+- **Scope** is optional: an area of the crate, such as `serde`, `bytes`,
+  `cursor`, `buffer`, `rep` or `fuzz` (`fix(serde): ...`).
+- **Description:** imperative, lowercase first word, no trailing period, and
+  say what changes for a user of the crate, not how (`fix: keep
+  make_contiguous's contents when a released owner panics`).
+- **Pull requests:** the PR title follows the same rules. It becomes the
+  commit title on main when the PR is squash-merged, and it's the line the
+  generated release notes list. Give every commit on a branch a
+  conventional title too.
 
 ## Benchmarks
 
@@ -412,9 +446,10 @@ one through crates.io trusted publishing, which the crate's settings on
 crates.io allow only for this repository, `release.yml` and the `release`
 environment.
 
-1. In a pull request, bump `version` in `Cargo.toml` (below 1.0, a breaking
-   change means 0.1.x → 0.2.0), update the README if the API changed, and run
-   `scripts/check.sh` so `ci/no_std_bin/Cargo.lock` picks up the new version.
+1. In a pull request titled `chore: release vX.Y.Z`, bump `version` in
+   `Cargo.toml` (below 1.0, a breaking change means 0.1.x → 0.2.0), update
+   the README if the API changed, and run `scripts/check.sh` so
+   `ci/no_std_bin/Cargo.lock` picks up the new version.
 2. Merge it, then tag the merge commit on main and push the tag:
    `git tag -a vX.Y.Z -m "cord-rs X.Y.Z" && git push origin vX.Y.Z`.
    There is no need to wait for CI first.
