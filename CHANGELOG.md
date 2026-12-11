@@ -5,6 +5,14 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 (below 1.0, a breaking change bumps the minor version).
 
+## [0.1.4](https://github.com/avityuk/cord-rs/releases/tag/v0.1.4) - 2026-12-11
+
+No changes to the library's code or API.
+
+### Added
+
+- `CHANGELOG.md`, also included in the published package ([#73](https://github.com/avityuk/cord-rs/pull/73))
+
 ## [0.1.3](https://github.com/avityuk/cord-rs/releases/tag/v0.1.3) - 2026-12-11
 
 ### Fixed
