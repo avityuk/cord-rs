@@ -1,0 +1,59 @@
+# git-cliff configuration for CHANGELOG.md, used by scripts/release.sh (see
+# "Releasing" in CONTRIBUTING.md). Each release's entry is built from the
+# commit titles on main since the previous vX.Y.Z tag, which are the squash-
+# merged pull request titles (see "Commit and pull request titles").
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to cord-rs are documented in this file. The format is
+based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
+crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
+(below 1.0, a breaking change bumps the minor version).
+"""
+# One release's entry. The `<!-- N -->` prefixes only order the groups and
+# are stripped from the headings.
+body = """
+{% if version -%}
+## [{{ version | trim_start_matches(pat="v") }}](https://github.com/avityuk/cord-rs/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+## [Unreleased]
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.breaking %}**Breaking:** {% endif %}{% if commit.scope %}`{{ commit.scope }}`: {% endif %}{{ commit.message | split(pat="\n") | first | trim | upper_first }}
+{%- endfor %}
+{% endfor %}
+"""
+trim = true
+footer = ""
+
+[git]
+conventional_commits = true
+# Keep titles that don't follow Conventional Commits; they land in "Other".
+filter_unconventional = false
+split_commits = false
+# "(#71)" at the end of a squash-merged title becomes a link to the PR.
+commit_preprocessors = [
+  { pattern = '\(#(\d+)\)', replace = "([#${1}](https://github.com/avityuk/cord-rs/pull/${1}))" },
+]
+# What users of the crate see: new API, fixes, speedups and docs. Tests,
+# CI, build and refactoring changes are left out, unless marked breaking.
+commit_parsers = [
+  { message = "^Merge (pull request|branch)", skip = true },
+  { message = "^chore(\\(.*\\))?: release", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Added" },
+  { message = "^fix", group = "<!-- 1 -->Fixed" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^docs", group = "<!-- 3 -->Documentation" },
+  # A breaking change of a type that's otherwise left out.
+  { field = "breaking", pattern = "true", group = "<!-- 4 -->Changed" },
+  { message = "^(refactor|test|ci|build|chore)", skip = true },
+  { message = ".*", group = "<!-- 5 -->Other" },
+]
+protect_breaking_commits = true
+filter_commits = false
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"

@@ -196,6 +196,9 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" --silent
           echo "Tagged $GITHUB_SHA as $TAG"
 
+      # The notes are the version's CHANGELOG.md entry (written by
+      # scripts/release.sh), without its heading; a version with no entry
+      # gets notes generated from the merged pull requests instead.
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -204,7 +207,17 @@ jobs:
             echo "Release $TAG already exists"
             exit 0
           fi
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          else
+            echo "::warning::CHANGELOG.md has no entry for $VERSION; generating the notes from pull requests"
+            notes=(--generate-notes)
+          fi
           prerelease=()
           case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes "${prerelease[@]}"
+            --verify-tag "${notes[@]}" "${prerelease[@]}"
