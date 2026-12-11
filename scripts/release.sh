@@ -36,12 +36,17 @@ die() {
 }
 
 # A version Cargo accepts for a release: MAJOR.MINOR.PATCH, numbers without
-# leading zeros, and an optional pre-release of dot-separated identifiers,
-# each non-empty, of [0-9A-Za-z-], and without leading zeros if numeric
-# (SemVer 2.0.0). No build metadata.
+# leading zeros and at most u64::MAX, and an optional pre-release of
+# dot-separated identifiers, each non-empty, of [0-9A-Za-z-], and without
+# leading zeros if numeric (SemVer 2.0.0). No build metadata.
 valid_version() {
   local core='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
   [[ $1 =~ $core ]] || return 1
+  local n nums
+  IFS=. read -r -a nums <<<"${1%%-*}"
+  for n in "${nums[@]}"; do
+    [[ $(cmp_num "$n" 18446744073709551615) != 1 ]] || return 1
+  done
   [[ $1 == *-* ]] || return 0
   local pre=${1#*-} id ids
   [[ $pre != .* && $pre != *. && $pre != *..* ]] || return 1
