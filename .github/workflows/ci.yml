@@ -92,6 +92,27 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # The minimum dependency versions Cargo.toml declares (`memchr = "2.7"`,
+  # ...) are what a dependent's lockfile can legitimately resolve to, but
+  # every other job builds against Cargo.lock's newer ones. Build the lib
+  # against exactly those minimums, on the MSRV, for every feature
+  # combination, so code that starts needing a newer release can't land
+  # without raising the floor (#62). cargo-minimal-versions resolves with
+  # `-Z direct-minimal-versions` (direct dependencies at their minimum,
+  # transitive ones as usual), drops dev-dependencies first, as the
+  # `features` job's check leg does, and restores Cargo.lock afterwards.
+  minimal-versions:
+    name: minimal versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack,cargo-minimal-versions
+      - run: cargo minimal-versions check --direct --feature-powerset
+
   cross:
     name: 32-bit and big-endian
     runs-on: ubuntu-latest
