@@ -1,0 +1,38 @@
+# Checks that a pull request's title follows Conventional Commits (see
+# CONTRIBUTING.md, "Commit and pull request titles"): the title becomes the
+# commit title on main when the pull request is squash-merged, and the line
+# the generated release notes list. Its own workflow, so that editing a
+# title reruns only this check, in seconds, not the whole of CI.
+name: pr-title
+
+on:
+  pull_request:
+    # `edited` reruns it when the title changes; the rest give every new
+    # head commit a result.
+    types: [opened, edited, reopened, synchronize]
+
+# Reads only the event payload: no token scopes, no checkout, no actions.
+permissions: {}
+
+jobs:
+  title:
+    name: conventional title
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # The title goes through an environment variable, never straight into
+      # the script, so it can't inject shell code. Only the structure is
+      # checked: the type, an optional lowercase scope, an optional `!`, then
+      # `: ` and a description with no trailing period.
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='fix|feat|perf|refactor|test|docs|ci|build|chore'
+          re="^(${types})(\([a-z0-9_-]+\))?!?: [^ ](.*[^. ])?$"
+          if [[ $TITLE =~ $re ]]; then
+            echo "ok: $TITLE"
+          else
+            echo "::error title=PR title::'$TITLE' doesn't follow Conventional Commits: <type>[(<scope>)][!]: <description>, with type one of ${types//|/, } and no trailing period. See CONTRIBUTING.md, \"Commit and pull request titles\"."
+            exit 1
+          fi

@@ -238,7 +238,9 @@ A failure from the random run prints the shrunk input and a
 
 `.github/workflows/release.yml` publishes a release when a version tag is
 pushed (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
-every night (see Fuzzing).
+every night (see Fuzzing). `.github/workflows/pr-title.yml` checks that a pull
+request's title follows Conventional Commits (see "Commit and pull request
+titles"); it reruns when the title is edited, so fixing the title is enough.
 
 ## Conventions
 
