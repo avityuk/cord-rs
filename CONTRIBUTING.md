@@ -27,7 +27,7 @@ needs nothing beyond stable ≥ 1.95.
 | `benches/cord.rs` | Criterion benchmarks |
 | `scripts/` | `check.sh` (fast gate), `miri.sh`, `sanitize.sh`, `fuzz.sh`, `hooks/pre-commit` |
 | `ci/no_std_bin/` | A standalone crate (own `[workspace]`, not a member of this one): a real linked bare-metal `no_std` binary, see "The `no_std` binary" below |
-| `AGENTS.md` (`CLAUDE.md` links to it) | Short guidance for AI coding agents: the commands and conventions from this file that matter most |
+| `AGENTS.md` (`CLAUDE.md` and `GEMINI.md` link to it) | Short guidance for AI coding agents: the commands and conventions from this file that matter most |
 
 ## Before every commit
 

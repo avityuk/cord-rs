@@ -1,6 +1,7 @@
 # cord-rs: notes for AI coding agents
 
-`CLAUDE.md` is a symlink to this file, so every agent reads the same notes.
+`CLAUDE.md` and `GEMINI.md` are symlinks to this file, so every agent reads
+the same notes.
 CONTRIBUTING.md is the full reference (layout, conventions, every command);
 this file is the part to keep in mind on every change.
 
