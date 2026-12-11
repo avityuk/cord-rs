@@ -203,6 +203,9 @@ mod length_overflow {
         });
         assert_overflows(|c| c.extend(*b"123456"));
         assert_overflows(|c| c.append(Cord::from("123456")));
+        assert_overflows(|c| c.prepend(Cord::from("123456")));
+        assert_overflows(|c| c.append(Cord::from(vec![b't'; 4096])));
+        assert_overflows(|c| c.prepend(Cord::from(vec![b't'; 4096])));
         assert_overflows(|c| {
             let copy = c.clone();
             c.append(&copy);

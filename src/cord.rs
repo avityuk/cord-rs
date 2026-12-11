@@ -614,11 +614,19 @@ impl Cord {
     }
 
     /// Appends another cord (owned), stealing its tree.
-    pub(crate) fn append_owned_cord(&mut self, src: Cord) {
+    pub(crate) fn append_owned_cord(&mut self, mut src: Cord) {
         if src.is_empty() {
             return;
         }
-        let mut src = self.check_length_of(src.len(), src);
+        // Checked in place rather than through `check_length_of`: moving
+        // `src` through it copies the argument as one 16-byte load, and a
+        // fresh clone (`append(x.clone())`) was just stored as two 8-byte
+        // halves (see `InlineData::clone_with_ref`), which the CPU cannot
+        // forward into the wider load, so every such append stalled.
+        if src.len() > usize::MAX - self.len() {
+            drop(src);
+            length_overflow();
+        }
         if self.is_empty() {
             match src.data.take_tree() {
                 Some(tree) => self.data.set_tree(tree),
@@ -660,11 +668,15 @@ impl Cord {
     }
 
     /// Prepends another cord (owned), stealing its tree.
-    pub(crate) fn prepend_owned_cord(&mut self, src: Cord) {
+    pub(crate) fn prepend_owned_cord(&mut self, mut src: Cord) {
         if src.is_empty() {
             return;
         }
-        let mut src = self.check_length_of(src.len(), src);
+        // Checked in place, as in `append_owned_cord`.
+        if src.len() > usize::MAX - self.len() {
+            drop(src);
+            length_overflow();
+        }
         if let Some(tree) = src.data.take_tree() {
             self.prepend_tree(tree);
             return;

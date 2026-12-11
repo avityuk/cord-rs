@@ -216,21 +216,27 @@ impl InlineData {
 
     /// O(1) copy of this value: a bitwise copy which, when a tree is held,
     /// first takes one additional reference on it. The clone fast path: one
-    /// tag test, at most one atomic increment, one 16-byte copy — no
-    /// [`view`](Self::view) dispatch (which materializes the inline slice).
+    /// tag test, then either one 16-byte copy (inline) or one atomic
+    /// increment and a tree value rebuilt from the tag word and the pointer
+    /// loaded before the increment (tree) — no [`view`](Self::view) dispatch
+    /// (which materializes the inline slice).
     #[inline]
     pub(crate) fn clone_with_ref(&self) -> Self {
         if self.is_tree() {
+            let rep = self.as_tree();
             // SAFETY: the tree is live per `self`'s invariant; incrementing
             // its refcount shares it with the returned copy.
-            unsafe { crate::rep::RepPtr::ref_inc(self.as_tree()) };
+            unsafe { crate::rep::RepPtr::ref_inc(rep) };
+            // The copy is built from `rep`, loaded before the increment, as
+            // Abseil's `InlineRep` copy constructor does: copying `*self`
+            // here would read it again after the atomic, and x86 cannot
+            // perform a load ahead of a locked instruction. Every tree value
+            // is what `make_tree` writes (the tag word, zeros, the pointer),
+            // so this is the same 16 bytes as `*self`.
+            return Self {
+                tree: AsTree { tag: AS_TREE_TAG, _pad: [0; AS_TREE_PAD], rep, _tail: [0; AS_TREE_TAIL] },
+            };
         }
-        // Copy all 16 bytes, even for a tree: building the copy from the tag
-        // and the pointer stores it as two 8-byte halves, and a caller that
-        // then moves the clone (`append(x.clone())`, `vec.push(x.clone())`)
-        // reads it back as one 16-byte value, which the CPU cannot forward
-        // from two narrower pending stores. That stall costs more than the
-        // reload after the atomic increment that the 16-byte copy needs.
         *self
     }
 
@@ -511,8 +517,9 @@ mod tests {
 
     #[test]
     fn clone_with_ref_is_a_bitwise_copy() {
-        // The copy must be the same 16 bytes as the source: `is_same` relies
-        // on it, e.g. for `compare` of two clones.
+        // `clone_with_ref` rebuilds a tree value from its pointer instead of
+        // copying it, which must give the same 16 bytes (`is_same` relies on
+        // it, e.g. for `compare` of two clones).
         for len in [0, 1, MAX_INLINE, MAX_INLINE + 1, 1000] {
             let cord = crate::Cord::from(&[0xab; 1000][..len]);
             let clone = crate::Cord { data: cord.data.clone_with_ref() };
