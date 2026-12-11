@@ -49,7 +49,7 @@ jobs:
     env:
       CORPUS: .fuzz/${{ matrix.target }}/corpus
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
       # See ci.yml's `fuzz` job for `--no-default-features` and the pinned version.
@@ -58,7 +58,7 @@ jobs:
       # them under the default branch, where pull-request runs can restore
       # them too. Restored and saved as separate steps so that a crashing run
       # still saves what it found.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ${{ env.CORPUS }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -85,12 +85,12 @@ jobs:
           echo "corpus: $(ls "$CORPUS" | wc -l) inputs, $(ls "$copy" | wc -l) after reducing"
           rm -rf "$CORPUS"
           mv "$copy" "$CORPUS"
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && hashFiles(format('{0}/*', env.CORPUS)) != ''
         with:
           path: ${{ env.CORPUS }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-crashes-${{ matrix.target }}
