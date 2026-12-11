@@ -191,7 +191,7 @@ libFuzzer with AddressSanitizer, which keeps and mutates the inputs that reach
 new code. It needs nightly and `cargo-bolero`:
 
 ```sh
-cargo install cargo-bolero --locked --no-default-features
+cargo install cargo-bolero --version 0.13.5 --locked --no-default-features
 scripts/fuzz.sh                                  # the model test, 10 minutes
 scripts/fuzz.sh cursor_matches_slice_oracle      # another target
 FUZZ_TIME=1h scripts/fuzz.sh                     # longer

@@ -56,6 +56,9 @@ serde = { version = "1.0", features = ["derive"] }
 # build on wasm32-unknown-unknown, which the check gate uses to compile-check
 # the 32-bit layouts.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# CI installs a pinned cargo-bolero (`cargo install cargo-bolero --version`
+# in ci.yml, fuzz-nightly.yml, scripts/fuzz.sh and CONTRIBUTING.md), which
+# Dependabot can't see: when bumping bolero, bump that version with it.
 bolero = "0.13.7"
 
 # The profile `cargo bolero test` builds fuzz targets with (scripts/fuzz.sh).

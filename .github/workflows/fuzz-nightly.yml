@@ -54,8 +54,8 @@ jobs:
         with:
           toolchain: nightly
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # See ci.yml's `fuzz` job for `--no-default-features`.
-      - run: cargo install cargo-bolero --locked --no-default-features
+      # See ci.yml's `fuzz` job for `--no-default-features` and the pinned version.
+      - run: cargo install cargo-bolero --version 0.13.5 --locked --no-default-features
       # The same cache entries as ci.yml's `fuzz` job. Scheduled runs save
       # them under the default branch, where pull-request runs can restore
       # them too. Restored and saved as separate steps so that a crashing run
