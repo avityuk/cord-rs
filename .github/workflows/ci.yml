@@ -40,15 +40,12 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
-      # Every action must be pinned to a full commit SHA (with its version
-      # in a comment), not a tag or branch its owner could move (#60).
+      # Every action and reusable workflow must be pinned to a full commit
+      # SHA (with its version in a comment), not a tag or branch its owner
+      # could move (#60); see the script for what else is allowed.
       # Dependabot keeps the pins current.
       - name: actions are pinned to commit SHAs
-        run: |
-          if grep -rnE '^\s*(- )?uses:' .github/workflows | grep -vE 'uses: [^@ ]+@[0-9a-f]{40}( |$)'; then
-            echo "::error::pin the actions above to a full commit SHA, e.g. uses: owner/action@<sha> # v1.2.3"
-            exit 1
-          fi
+        run: ruby .github/scripts/check-action-pins.rb
       # `-D warnings` is scoped to these clippy invocations (which lint our
       # own code) rather than set workflow-wide: a blanket `RUSTFLAGS: -D
       # warnings` also applies to dependency compilation, and in the other
