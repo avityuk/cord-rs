@@ -172,7 +172,7 @@ also runs as a fuzz target:
 
 | Target | File | Checks |
 |---|---|---|
-| `cord_matches_vec_oracle` | `tests/model.rs` | `Cord` operation sequences against `Vec<u8>` oracles |
+| `cord_matches_vec_oracle` | `tests/model.rs` | `Cord` operation sequences (editing, conversions in and out, serde, iteration from both ends, ranges, comparisons, memory accounting) against `Vec<u8>` oracles |
 | `cursor_matches_slice_oracle` | `tests/cursor_model.rs` | `Cursor` reads, seeks and `read_cord` against a position in a `Vec<u8>` |
 | `buffer_matches_vec_oracle` | `tests/buffer_model.rs` | `CordBuffer` writes and capacities, `take_append_buffer`, `CordWriter` |
 
