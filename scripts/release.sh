@@ -23,6 +23,8 @@
 #   cargo install git-cliff --locked
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Byte-order string comparison for the pre-release identifiers below.
+export LC_ALL=C
 
 usage() {
   echo "usage: scripts/release.sh X.Y.Z [--no-push]" >&2
@@ -33,6 +35,79 @@ die() {
   exit 1
 }
 
+# A version Cargo accepts for a release: MAJOR.MINOR.PATCH, numbers without
+# leading zeros, and an optional pre-release of dot-separated identifiers,
+# each non-empty, of [0-9A-Za-z-], and without leading zeros if numeric
+# (SemVer 2.0.0). No build metadata.
+valid_version() {
+  local core='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+  [[ $1 =~ $core ]] || return 1
+  [[ $1 == *-* ]] || return 0
+  local pre=${1#*-} id ids
+  [[ $pre != .* && $pre != *. && $pre != *..* ]] || return 1
+  IFS=. read -r -a ids <<<"$pre"
+  for id in "${ids[@]}"; do
+    [[ $id =~ ^[0-9]+$ && $id == 0?* ]] && return 1
+  done
+  return 0
+}
+
+# Compares two non-negative integers of any length (no leading zeros):
+# prints -1, 0 or 1.
+cmp_num() {
+  if ((${#1} != ${#2})); then
+    ((${#1} < ${#2})) && echo -1 || echo 1
+  elif [[ $1 == "$2" ]]; then
+    echo 0
+  elif [[ $1 < $2 ]]; then
+    echo -1
+  else
+    echo 1
+  fi
+}
+
+# Compares two valid versions by SemVer precedence: prints -1, 0 or 1. The
+# numbers in X.Y.Z first; then a pre-release sorts before the release, and
+# two pre-releases compare identifier by identifier: numeric ones as
+# numbers, below alphanumeric ones, which compare in ASCII order; a shorter
+# list that is a prefix of the other comes first.
+cmp_version() {
+  local a b i c
+  IFS=. read -r -a a <<<"${1%%-*}"
+  IFS=. read -r -a b <<<"${2%%-*}"
+  for i in 0 1 2; do
+    c=$(cmp_num "${a[i]}" "${b[i]}")
+    [[ $c == 0 ]] || { echo "$c"; return; }
+  done
+  local pa='' pb=''
+  [[ $1 == *-* ]] && pa=${1#*-}
+  [[ $2 == *-* ]] && pb=${2#*-}
+  if [[ -z $pa || -z $pb ]]; then
+    if [[ -z $pa && -z $pb ]]; then echo 0; elif [[ -z $pa ]]; then echo 1; else echo -1; fi
+    return
+  fi
+  IFS=. read -r -a a <<<"$pa"
+  IFS=. read -r -a b <<<"$pb"
+  for ((i = 0; i < ${#a[@]} && i < ${#b[@]}; i++)); do
+    local x=${a[i]} y=${b[i]}
+    if [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]]; then
+      c=$(cmp_num "$x" "$y")
+    elif [[ $x =~ ^[0-9]+$ ]]; then
+      c=-1
+    elif [[ $y =~ ^[0-9]+$ ]]; then
+      c=1
+    elif [[ $x == "$y" ]]; then
+      c=0
+    elif [[ $x < $y ]]; then
+      c=-1
+    else
+      c=1
+    fi
+    [[ $c == 0 ]] || { echo "$c"; return; }
+  done
+  cmp_num "${#a[@]}" "${#b[@]}"
+}
+
 [[ $# -eq 1 || $# -eq 2 ]] || usage
 version=$1
 push=true
@@ -40,8 +115,7 @@ if [[ $# -eq 2 ]]; then
   [[ $2 == --no-push ]] || usage
   push=false
 fi
-semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
-[[ $version =~ $semver ]] || die "$version isn't a version like 0.1.4 or 0.2.0-rc.1"
+valid_version "$version" || die "$version isn't a valid version like 0.1.4 or 0.2.0-rc.1"
 tag=v$version
 branch=release-$tag
 repo=https://github.com/avityuk/cord-rs
@@ -53,18 +127,11 @@ git fetch --quiet origin main --tags
 ! git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null || die "$tag is already tagged (released)"
 ! git rev-parse --quiet --verify "refs/heads/$branch" >/dev/null || die "branch $branch already exists"
 
-# The new version must come after main's: a higher X.Y.Z, or the same X.Y.Z
-# when main's is a pre-release (0.2.0-rc.1 -> 0.2.0-rc.2 or 0.2.0).
+# The new version must come after main's by SemVer precedence
+# (0.2.0-rc.1 -> 0.2.0-rc.2 or 0.2.0 or 0.2.1, never 0.2.0-alpha).
 current=$(git show origin/main:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
-[[ -n $current ]] || die "can't find the version in Cargo.toml on main"
-[[ $version != "$current" ]] || die "main is already at $current"
-new_core=${version%%-*}
-cur_core=${current%%-*}
-if [[ $new_core == "$cur_core" ]]; then
-  [[ $current == *-* ]] || die "$version doesn't come after main's $current"
-elif [[ $(printf '%s\n%s\n' "$cur_core" "$new_core" | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1) != "$new_core" ]]; then
-  die "$version doesn't come after main's $current"
-fi
+valid_version "$current" || die "can't read main's version from Cargo.toml (got '$current')"
+[[ $(cmp_version "$version" "$current") == 1 ]] || die "$version doesn't come after main's $current"
 
 git checkout --quiet -b "$branch" origin/main
 echo "On $branch: cord-rs $current -> $version"
