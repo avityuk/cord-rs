@@ -162,14 +162,26 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
       # An annotated tag, like the ones pushed by hand before this workflow
-      # created them. Skipped on a re-run that finds it already there.
+      # created them. A tag that's already there (a re-run) must point at
+      # this commit: one pushed by hand to another commit after `version`
+      # looked, or moved before a re-run, fails this step rather than give
+      # the GitHub release a different commit from the published crate.
       - name: Tag the commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2>/dev/null; then
-            echo "$TAG already exists"
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .ref 2>&1)"; then
+            # The commit the tag points at, through an annotated tag object.
+            target="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)"
+            if [ "$target" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG already exists and points at $target, not $GITHUB_SHA, the commit cord-rs $VERSION was published from; point $TAG at $GITHUB_SHA, then re-run this job"
+              exit 1
+            fi
+            echo "$TAG already points at $GITHUB_SHA"
             exit 0
+          elif [[ $out != *"(HTTP 404)"* ]]; then
+            echo "::error::couldn't look up $TAG: $out"
+            exit 1
           fi
           object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$TAG" \
             -f message="cord-rs $VERSION" -f object="$GITHUB_SHA" -f type=commit --jq .sha)"
