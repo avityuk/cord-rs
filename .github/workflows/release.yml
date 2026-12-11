@@ -34,11 +34,13 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: stable
 
       - name: Tag matches Cargo.toml and is on main
         run: |
@@ -83,7 +85,9 @@ jobs:
       # Compares the public API against the latest version on crates.io:
       # fails if the version bump is too small for the changes (a breaking
       # change needs 0.1.x -> 0.2.0 while below 1.0).
-      - uses: taiki-e/install-action@cargo-semver-checks
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-semver-checks
       - run: cargo semver-checks check-release
 
       - run: cargo publish --dry-run --locked
@@ -99,10 +103,12 @@ jobs:
       contents: write # create the GitHub release
       id-token: write # trusted publishing (OIDC token for crates.io)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: stable
 
       # Checked here rather than taken from `verify`: "Re-run failed jobs"
       # reruns only this job and reuses verify's original outputs, so after
@@ -111,7 +117,7 @@ jobs:
         id: published
         run: .github/scripts/crates-io-published.sh
 
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
         if: steps.published.outputs.already == 'false'
         id: auth
       # Skipped on a re-run after the crate was published.

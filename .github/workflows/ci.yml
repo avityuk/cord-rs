@@ -22,9 +22,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --all-features
       - run: cargo test
       - run: cargo test --no-default-features
@@ -36,12 +38,19 @@ jobs:
     name: fmt, clippy, docs, msrv
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
+      # Every action and reusable workflow must be pinned to a full commit
+      # SHA (with its version in a comment), not a tag or branch its owner
+      # could move (#60); see the script for what else is allowed.
+      # Dependabot keeps the pins current.
+      - name: actions are pinned to commit SHAs
+        run: ruby .github/scripts/check-action-pins.rb
       # `-D warnings` is scoped to these clippy invocations (which lint our
       # own code) rather than set workflow-wide: a blanket `RUSTFLAGS: -D
       # warnings` also applies to dependency compilation, and in the other
@@ -54,7 +63,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo publish --dry-run --locked
-      - uses: dtolnay/rust-toolchain@1.95
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: "1.95"
       - run: cargo check --all-features --locked
       - run: cargo check --no-default-features --locked
       - run: cargo check --no-default-features --features bytes,serde --locked
@@ -63,7 +74,9 @@ jobs:
       # on stable and so can't reproduce a docs.rs-only failure. Nightly here
       # is for this check only -- it doesn't change what the crate needs to
       # build or be used.
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: nightly
       - run: cargo doc --all-features --no-deps
         env:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
@@ -72,12 +85,15 @@ jobs:
     name: feature powerset
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-hack
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-hack
       # `--no-dev-deps` on the check leg: `serde` is both an optional feature
       # and a dev-dependency here, so a plain powerset check could pass with
       # lib code that only compiles because the dev-dependency happens to be
@@ -105,10 +121,12 @@ jobs:
     name: minimal versions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.95
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: "1.95"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
         with:
           tool: cargo-hack,cargo-minimal-versions
       - run: cargo minimal-versions check --direct --feature-powerset
@@ -117,11 +135,12 @@ jobs:
     name: 32-bit and big-endian
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
         with:
+          toolchain: stable
           targets: i686-unknown-linux-gnu, powerpc64-unknown-linux-gnu, wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - name: test on 32-bit
         run: cargo test --all-features --target i686-unknown-linux-gnu
@@ -136,11 +155,12 @@ jobs:
     name: no_std (aarch64-unknown-none)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
         with:
+          toolchain: stable
           targets: aarch64-unknown-none
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # See the `lint` job above for why `-D warnings` is scoped to these
       # invocations rather than set workflow-wide. `cargo check` has no
       # trailing `-- <rustc args>` (unlike clippy below), so it goes through
@@ -184,8 +204,10 @@ jobs:
         checks: [advisories, bans licenses sources]
     continue-on-error: ${{ matrix.checks == 'advisories' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@cargo-deny
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-deny
       - name: cargo deny (root)
         run: cargo deny --all-features check ${{ matrix.checks }}
       # Runs even when the root check failed, so one report covers both
@@ -207,11 +229,12 @@ jobs:
       matrix:
         group: [lib, api, harnesses, s390x]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
         with:
+          toolchain: nightly
           components: miri
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.group }}
       - if: matrix.group != 's390x'
@@ -256,9 +279,11 @@ jobs:
           - cursor_matches_slice_oracle
           - buffer_matches_vec_oracle
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # `--no-default-features` drops cargo-bolero's optional deps that need
       # binutils-dev/libunwind-dev (the honggfuzz and AFL engines); the
       # default libFuzzer engine is all this job uses. The version is pinned
@@ -267,7 +292,7 @@ jobs:
       - run: cargo install cargo-bolero --version 0.13.5 --locked --no-default-features
       # Carry each target's corpus over from earlier runs (it is git-ignored),
       # so each run starts where the last one stopped instead of from scratch.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .fuzz/${{ matrix.target }}/corpus
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
@@ -277,7 +302,7 @@ jobs:
           FUZZ_TIME: 5min
       # A failing input, to reproduce locally: drop it into
       # tests/__fuzz__/<target>/crashes/ and `cargo test` it.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: fuzz-crashes-${{ matrix.target }}
@@ -291,11 +316,12 @@ jobs:
     # fails fast instead of riding out the default 6-hour cap.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # no version tags; toolchain set below
         with:
+          toolchain: nightly
           components: rust-src
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: ./scripts/sanitize.sh
         env:
           BOLERO_RANDOM_ITERATIONS: 64
