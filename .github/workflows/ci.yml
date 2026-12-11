@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only: no job here writes to the repository. (The fuzz jobs' corpus
+# cache goes through the Actions cache service, which needs no token scope.)
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -87,6 +92,27 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # The minimum dependency versions Cargo.toml declares (`memchr = "2.7"`,
+  # ...) are what a dependent's lockfile can legitimately resolve to, but
+  # every other job builds against Cargo.lock's newer ones. Build the lib
+  # against exactly those minimums, on the MSRV, for every feature
+  # combination, so code that starts needing a newer release can't land
+  # without raising the floor (#62). cargo-minimal-versions resolves with
+  # `-Z direct-minimal-versions` (direct dependencies at their minimum,
+  # transitive ones as usual), drops dev-dependencies first, as the
+  # `features` job's check leg does, and restores Cargo.lock afterwards.
+  minimal-versions:
+    name: minimal versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack,cargo-minimal-versions
+      - run: cargo minimal-versions check --direct --feature-powerset
+
   cross:
     name: 32-bit and big-endian
     runs-on: ubuntu-latest
@@ -142,6 +168,31 @@ jobs:
       - run: cargo build --manifest-path ci/no_std_bin/Cargo.toml --target aarch64-unknown-none --release
       - run: cargo build --manifest-path ci/no_std_bin/Cargo.toml --features bytes,serde --target aarch64-unknown-none
       - run: cargo build --manifest-path ci/no_std_bin/Cargo.toml --features bytes,serde --target aarch64-unknown-none --release
+
+  # cargo-deny (deny.toml) on the crate and on ci/no_std_bin, which has its
+  # own lockfile (#61). Licenses, bans and sources must pass. A new RustSec
+  # advisory can turn up without any change here, so the advisories check
+  # reports but doesn't fail the run, which would block every unrelated pull
+  # request until it's dealt with: GitHub's Dependabot alerts notify the
+  # owner about vulnerabilities instead.
+  deny:
+    name: deny (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [advisories, bans licenses sources]
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-deny
+      - name: cargo deny (root)
+        run: cargo deny --all-features check ${{ matrix.checks }}
+      # Runs even when the root check failed, so one report covers both
+      # lockfiles; the job still fails if either does.
+      - name: cargo deny (ci/no_std_bin)
+        if: ${{ !cancelled() }}
+        run: cargo deny --manifest-path ci/no_std_bin/Cargo.toml --all-features --config deny.toml check ${{ matrix.checks }}
 
   # scripts/miri.sh's groups (see MIRI_GROUP there), plus the big-endian
   # legs, as parallel jobs: run as one job they took about 80 minutes, so
@@ -210,8 +261,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # `--no-default-features` drops cargo-bolero's optional deps that need
       # binutils-dev/libunwind-dev (the honggfuzz and AFL engines); the
-      # default libFuzzer engine is all this job uses.
-      - run: cargo install cargo-bolero --locked --no-default-features
+      # default libFuzzer engine is all this job uses. The version is pinned
+      # so a new cargo-bolero release can't break fuzzing on its own; bump it
+      # together with `bolero` in Cargo.toml.
+      - run: cargo install cargo-bolero --version 0.13.5 --locked --no-default-features
       # Carry each target's corpus over from earlier runs (it is git-ignored),
       # so each run starts where the last one stopped instead of from scratch.
       - uses: actions/cache@v4

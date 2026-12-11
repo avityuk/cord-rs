@@ -191,7 +191,7 @@ libFuzzer with AddressSanitizer, which keeps and mutates the inputs that reach
 new code. It needs nightly and `cargo-bolero`:
 
 ```sh
-cargo install cargo-bolero --locked --no-default-features
+cargo install cargo-bolero --version 0.13.5 --locked --no-default-features
 scripts/fuzz.sh                                  # the model test, 10 minutes
 scripts/fuzz.sh cursor_matches_slice_oracle      # another target
 FUZZ_TIME=1h scripts/fuzz.sh                     # longer
@@ -231,10 +231,14 @@ A failure from the random run prints the shrunk input and a
 - `test`: `cargo test` with all features, default features, and no features on Linux, macOS and Windows, plus a 2000-input run of each bolero harness in release.
 - `lint`: `cargo fmt --check`, pedantic clippy (both feature configurations), docs with `-D warnings`, an MSRV (1.95) check (all features, no features, and no-default-features with `bytes,serde`), and, on nightly, `cargo doc` with `--cfg docsrs` (what `[package.metadata.docs.rs]` passes) so a docs.rs-only failure — the nightly-only `doc_cfg` feature that badges `#[cfg(feature = "std")]` items, say — is caught in CI instead of after publishing; the plain stable `cargo doc` step above can't reproduce it.
 - `features`: `cargo hack --feature-powerset` for `check` (`--no-dev-deps`), `clippy -- -D warnings` and `doc` (`RUSTDOCFLAGS=-D warnings`), covering every combination of the optional features rather than just none/all.
+- `minimal versions`: `cargo minimal-versions check --direct --feature-powerset` on the MSRV (1.95), which builds the library against exactly the minimum versions `Cargo.toml` declares for its dependencies (dev-dependencies removed). A dependent's lockfile can legitimately pick those versions, while every other job uses `Cargo.lock`'s newer ones. If it fails after a change, raise the floor in `Cargo.toml` to the release that added what the code now uses. Locally: `cargo install cargo-hack cargo-minimal-versions --locked`, then the same command.
 - `cross`: the full test suite on `i686` (32-bit), plus `powerpc64` (big-endian) and `wasm32` builds.
 - `no_std`: `cargo check --lib --no-default-features` across the four combinations of `bytes`/`serde` with `std` off, plus a clippy run with both, on `aarch64-unknown-none`, a target with no `std` at all (unlike the `wasm32` build above, which still links it) — then, on top of that, four real linked builds of `ci/no_std_bin/` (debug/release × default/`bytes,serde`; see "The `no_std` binary" above).
 - `fuzz`: `scripts/fuzz.sh` for 5 minutes per target (one job each), starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact. The longer nightly runs are in `fuzz-nightly.yml` (see Fuzzing).
+- `deny`: `cargo deny check` (configured in `deny.toml`) on the crate and on `ci/no_std_bin`. The license, ban and source checks must pass: shipped dependencies may only use the licenses `deny.toml` allows, and may come only from crates.io. The advisory check (RustSec vulnerabilities, unmaintained crates, yanked versions in a lockfile) reports without failing the run, since a new advisory can appear with no change here; Dependabot alerts notify the owner about vulnerabilities instead. Locally: `cargo install cargo-deny --locked`, then `cargo deny check`.
 - `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly. Miri runs as four parallel jobs: `miri (lib)`, `miri (api)` and `miri (harnesses)`, one per `MIRI_GROUP`, and `miri (s390x)`, which runs the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. As one job it took about 80 minutes, close enough to its time limit that run-to-run variance in the random legs could push it over. Required, like every other job.
+
+Dependabot (`.github/dependabot.yml`) opens weekly pull requests: one for the minor and patch updates of each lockfile (`Cargo.lock`, `ci/no_std_bin/Cargo.lock`), one per semver-incompatible release, and one for GitHub Actions. It raises a requirement in `Cargo.toml` only when a new release falls outside it, so the declared minimum versions stay as low as they can be. It can't see the `cargo-bolero` version CI installs, which is bumped by hand together with `bolero`.
 
 `.github/workflows/release.yml` publishes a release when a merge to main bumps
 the version (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
