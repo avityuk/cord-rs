@@ -1,6 +1,12 @@
 # Weekly dependency updates (#61). Security updates for vulnerable
 # dependencies come separately, from Dependabot security updates when it's
 # enabled in the repository's settings.
+#
+# `commit-message` gives the pull request titles a Conventional Commits
+# prefix, which pr-title.yml requires: `build(deps): ...` for crates and
+# `ci(deps): ...` for actions (`include: scope` adds `(deps)`, or
+# `(deps-dev)` for a dev-dependency). cliff.toml leaves both types out of
+# the changelog.
 version: 2
 updates:
   # The crate's Cargo.lock and Cargo.toml, and ci/no_std_bin's (a separate
@@ -17,6 +23,9 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+    commit-message:
+      prefix: build
+      include: scope
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -24,3 +33,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope
