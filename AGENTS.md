@@ -31,9 +31,13 @@ this automatically: `git config core.hooksPath scripts/hooks`.
 
 ## Before pushing
 
+All three are required (the full list, with timings and narrower variants, is
+in CONTRIBUTING.md, "Before pushing / opening a PR"):
+
 ```sh
 scripts/miri.sh        # Miri with strict provenance (nightly; MIRI_GROUP=lib|api|harnesses runs one part)
 scripts/sanitize.sh    # AddressSanitizer + ThreadSanitizer (nightly + rust-src)
+BOLERO_RANDOM_ITERATIONS=3000 cargo test --all-features --release --test model   # longer model run
 ```
 
 Nightly is for validation only. The crate itself must keep building on
