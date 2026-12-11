@@ -27,6 +27,7 @@ needs nothing beyond stable ≥ 1.95.
 | `benches/cord.rs` | Criterion benchmarks |
 | `scripts/` | `check.sh` (fast gate), `miri.sh`, `sanitize.sh`, `fuzz.sh`, `hooks/pre-commit` |
 | `ci/no_std_bin/` | A standalone crate (own `[workspace]`, not a member of this one): a real linked bare-metal `no_std` binary, see "The `no_std` binary" below |
+| `AGENTS.md` (`CLAUDE.md` and `GEMINI.md` link to it) | Short guidance for AI coding agents: the commands and conventions from this file that matter most |
 
 ## Before every commit
 
@@ -116,6 +117,39 @@ MIRI_TARGET=s390x-unknown-linux-gnu scripts/miri.sh   # + big-endian lib/API leg
 This is not part of the required set above (it would roughly double every
 local pre-push run); CI runs it unconditionally instead, as its own
 `miri (s390x)` job.
+
+## Commit and pull request titles
+
+Titles follow [Conventional Commits](https://www.conventionalcommits.org/):
+
+```text
+<type>[(<scope>)][!]: <description>
+```
+
+| Type | For | Version bump (below 1.0) |
+|---|---|---|
+| `fix` | a bug fix, including a soundness fix | patch |
+| `feat` | a new public API or behavior | patch (minor from 1.0) |
+| `perf` | a speed or memory improvement with no behavior change | none on its own |
+| `refactor` | restructuring with no behavior change | none |
+| `test` | tests, harnesses, fuzz targets | none |
+| `docs` | documentation only, including rustdoc | none |
+| `ci` | workflows and `scripts/` | none |
+| `build` | `Cargo.toml`, dependencies, lockfiles | none |
+| `chore` | anything else, such as a release's version bump | none |
+
+- **Breaking changes** add `!` after the type or scope (`feat!: ...`), plus
+  a `BREAKING CHANGE: ...` footer in the body saying what breaks and how
+  to migrate. Below 1.0 that means a minor release (0.1.x to 0.2.0).
+- **Scope** is optional: an area of the crate, such as `serde`, `bytes`,
+  `cursor`, `buffer`, `rep` or `fuzz` (`fix(serde): ...`).
+- **Description:** imperative, lowercase first word, no trailing period, and
+  say what changes for a user of the crate, not how (`fix: keep
+  make_contiguous's contents when a released owner panics`).
+- **Pull requests:** the PR title follows the same rules. It becomes the
+  commit title on main when the PR is squash-merged, and it's the line the
+  generated release notes list. Give every commit on a branch a
+  conventional title too.
 
 ## Benchmarks
 
@@ -229,7 +263,7 @@ A failure from the random run prints the shrunk input and a
 `.github/workflows/ci.yml` runs on every push and pull request:
 
 - `test`: `cargo test` with all features, default features, and no features on Linux, macOS and Windows, plus a 2000-input run of each bolero harness in release.
-- `lint`: `cargo fmt --check`, pedantic clippy (both feature configurations), docs with `-D warnings`, an MSRV (1.95) check (all features, no features, and no-default-features with `bytes,serde`), and, on nightly, `cargo doc` with `--cfg docsrs` (what `[package.metadata.docs.rs]` passes) so a docs.rs-only failure — the nightly-only `doc_cfg` feature that badges `#[cfg(feature = "std")]` items, say — is caught in CI instead of after publishing; the plain stable `cargo doc` step above can't reproduce it.
+- `lint`: `cargo fmt --check`, pedantic clippy (both feature configurations), docs with `-D warnings`, an MSRV (1.95) check (all features, no features, and no-default-features with `bytes,serde`), and, on nightly, `cargo doc` with `--cfg docsrs` (what `[package.metadata.docs.rs]` passes) so a docs.rs-only failure — the nightly-only `doc_cfg` feature that badges `#[cfg(feature = "std")]` items, say — is caught in CI instead of after publishing; the plain stable `cargo doc` step above can't reproduce it. It also fails if any workflow uses an action by tag or branch instead of a full commit SHA: write `uses: owner/action@<sha> # v1.2.3` (the SHA of that version tag). Actions that select what they install by ref take it as an input instead: `dtolnay/rust-toolchain` as `toolchain:`, `taiki-e/install-action` as `tool:`.
 - `features`: `cargo hack --feature-powerset` for `check` (`--no-dev-deps`), `clippy -- -D warnings` and `doc` (`RUSTDOCFLAGS=-D warnings`), covering every combination of the optional features rather than just none/all.
 - `minimal versions`: `cargo minimal-versions check --direct --feature-powerset` on the MSRV (1.95), which builds the library against exactly the minimum versions `Cargo.toml` declares for its dependencies (dev-dependencies removed). A dependent's lockfile can legitimately pick those versions, while every other job uses `Cargo.lock`'s newer ones. If it fails after a change, raise the floor in `Cargo.toml` to the release that added what the code now uses. Locally: `cargo install cargo-hack cargo-minimal-versions --locked`, then the same command.
 - `cross`: the full test suite on `i686` (32-bit), plus `powerpc64` (big-endian) and `wasm32` builds.
@@ -242,7 +276,9 @@ Dependabot (`.github/dependabot.yml`) opens weekly pull requests: one for the mi
 
 `.github/workflows/release.yml` publishes a release when a merge to main bumps
 the version (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
-every night (see Fuzzing).
+every night (see Fuzzing). `.github/workflows/pr-title.yml` checks that a pull
+request's title follows Conventional Commits (see "Commit and pull request
+titles"); it reruns when the title is edited, so fixing the title is enough.
 
 ## Conventions
 
