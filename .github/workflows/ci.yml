@@ -160,8 +160,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@cargo-deny
-      - run: cargo deny --all-features check ${{ matrix.checks }}
-      - run: cargo deny --manifest-path ci/no_std_bin/Cargo.toml --all-features --config deny.toml check ${{ matrix.checks }}
+      - name: cargo deny (root)
+        run: cargo deny --all-features check ${{ matrix.checks }}
+      # Runs even when the root check failed, so one report covers both
+      # lockfiles; the job still fails if either does.
+      - name: cargo deny (ci/no_std_bin)
+        if: ${{ !cancelled() }}
+        run: cargo deny --manifest-path ci/no_std_bin/Cargo.toml --all-features --config deny.toml check ${{ matrix.checks }}
 
   # scripts/miri.sh's groups (see MIRI_GROUP there), plus the big-endian
   # legs, as parallel jobs: run as one job they took about 80 minutes, so
