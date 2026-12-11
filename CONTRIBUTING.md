@@ -442,7 +442,7 @@ one through crates.io trusted publishing, which the crate's settings on
 crates.io allow only for this repository, `release.yml` and the `release`
 environment.
 
-1. In a pull request titled `chore: release X.Y.Z`, bump `version` in
+1. In a pull request titled `chore: release vX.Y.Z`, bump `version` in
    `Cargo.toml` (below 1.0, a breaking change means 0.1.x → 0.2.0), update
    the README if the API changed, and run `scripts/check.sh` so
    `ci/no_std_bin/Cargo.lock` picks up the new version.
