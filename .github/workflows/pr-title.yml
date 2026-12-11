@@ -23,13 +23,14 @@ jobs:
       # The title goes through an environment variable, never straight into
       # the script, so it can't inject shell code. Only the structure is
       # checked: the type, an optional lowercase scope, an optional `!`, then
-      # `: ` and a description with no trailing period.
+      # `: ` and a description that doesn't start with a space or end with a
+      # space or period (a one-character description can't be one either).
       - name: Check the title
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           types='fix|feat|perf|refactor|test|docs|ci|build|chore'
-          re="^(${types})(\([a-z0-9_-]+\))?!?: [^ ](.*[^. ])?$"
+          re="^(${types})(\([a-z0-9_-]+\))?!?: ([^ .]|[^ ].*[^ .])$"
           if [[ $TITLE =~ $re ]]; then
             echo "ok: $TITLE"
           else
