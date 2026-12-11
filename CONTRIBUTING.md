@@ -81,6 +81,15 @@ scripts/sanitize.sh    # AddressSanitizer + ThreadSanitizer builds of the whole 
 BOLERO_RANDOM_ITERATIONS=3000 cargo test --all-features --release --test model   # longer model run
 ```
 
+`MIRI_GROUP` runs one group of Miri legs instead of all of them: `lib` (the
+unit tests, debug and release), `api` (the public-API suites) or `harnesses`
+(the bolero harnesses, `features` and `panics`). CI runs each group as its own
+job:
+
+```sh
+MIRI_GROUP=harnesses scripts/miri.sh   # e.g. after changing only a harness
+```
+
 Useful narrowing while iterating:
 
 ```sh
@@ -101,12 +110,12 @@ additionally runs the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`)
 legs for a second target:
 
 ```sh
-MIRI_TARGET=s390x-unknown-linux-gnu scripts/miri.sh   # + big-endian lib/API legs (~5 min more)
+MIRI_TARGET=s390x-unknown-linux-gnu scripts/miri.sh   # + big-endian lib/API legs (~30 min more)
 ```
 
 This is not part of the required set above (it would roughly double every
-local pre-push run); CI runs it unconditionally instead, as a dedicated step
-in the `miri` job.
+local pre-push run); CI runs it unconditionally instead, as its own
+`miri (s390x)` job.
 
 ## Benchmarks
 
@@ -225,7 +234,7 @@ A failure from the random run prints the shrunk input and a
 - `cross`: the full test suite on `i686` (32-bit), plus `powerpc64` (big-endian) and `wasm32` builds.
 - `no_std`: `cargo check --lib --no-default-features` across the four combinations of `bytes`/`serde` with `std` off, plus a clippy run with both, on `aarch64-unknown-none`, a target with no `std` at all (unlike the `wasm32` build above, which still links it) — then, on top of that, four real linked builds of `ci/no_std_bin/` (debug/release × default/`bytes,serde`; see "The `no_std` binary" above).
 - `fuzz`: `scripts/fuzz.sh` for 5 minutes per target (one job each), starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact. The longer nightly runs are in `fuzz-nightly.yml` (see Fuzzing).
-- `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly, plus a step running the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs under Miri for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. Required, like every other job.
+- `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly. Miri runs as four parallel jobs: `miri (lib)`, `miri (api)` and `miri (harnesses)`, one per `MIRI_GROUP`, and `miri (s390x)`, which runs the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. As one job it took about 80 minutes, close enough to its time limit that run-to-run variance in the random legs could push it over. Required, like every other job.
 
 `.github/workflows/release.yml` publishes a release when a version tag is
 pushed (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
