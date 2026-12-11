@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Used by release.yml: is cord-rs at the tagged version ($GITHUB_REF_NAME,
-# vX.Y.Z) already on crates.io? Writes `already=true|false` to
-# $GITHUB_OUTPUT.
+# Used by release.yml: is cord-rs $VERSION (X.Y.Z, main's version) already
+# on crates.io? Writes `already=true|false` to $GITHUB_OUTPUT.
 #
 # A version already on crates.io counts only when it was published from the
-# tagged commit itself ($GITHUB_SHA) — a re-run after the GitHub-release step
-# failed. `.cargo_vcs_info.json` in the published package records that
+# commit being released itself ($GITHUB_SHA) — a re-run after the tag or
+# GitHub-release step failed. `.cargo_vcs_info.json` in the published package records that
 # commit. Anything else is a version collision and fails: crates.io never
 # replaces a published version, so release the next one instead.
 set -euo pipefail
 
-version="${GITHUB_REF_NAME#v}"
+version="${VERSION:?}"
 ua='cord-rs release workflow (https://github.com/avityuk/cord-rs)'
 code="$(curl -sS -o /dev/null -w '%{http_code}' -A "$ua" \
   "https://crates.io/api/v1/crates/cord-rs/$version")"
