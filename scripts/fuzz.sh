@@ -22,7 +22,7 @@
 # logging to fuzz-<n>.log; see .github/workflows/fuzz-nightly.yml). Needs
 # nightly and cargo-bolero (development only -- using the crate needs stable):
 #   rustup toolchain install nightly
-#   cargo install cargo-bolero --locked --no-default-features
+#   cargo install cargo-bolero --version 0.13.5 --locked --no-default-features
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=cord_matches_vec_oracle
