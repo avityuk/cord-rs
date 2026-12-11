@@ -236,8 +236,8 @@ A failure from the random run prints the shrunk input and a
 - `fuzz`: `scripts/fuzz.sh` for 5 minutes per target (one job each), starting from the corpus the previous run left in the Actions cache; on failure the crash inputs are uploaded as an artifact. The longer nightly runs are in `fuzz-nightly.yml` (see Fuzzing).
 - `miri` and `sanitizers`: `scripts/miri.sh` and `scripts/sanitize.sh` on nightly. Miri runs as four parallel jobs: `miri (lib)`, `miri (api)` and `miri (harnesses)`, one per `MIRI_GROUP`, and `miri (s390x)`, which runs the lib and public-API (`tests/cord/`, `tests/cord_buffer.rs`) legs for `s390x-unknown-linux-gnu` (big-endian) — see `scripts/miri.sh`'s `MIRI_TARGET` option above. As one job it took about 80 minutes, close enough to its time limit that run-to-run variance in the random legs could push it over. Required, like every other job.
 
-`.github/workflows/release.yml` publishes a release when a version tag is
-pushed (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
+`.github/workflows/release.yml` publishes a release when a merge to main bumps
+the version (see Releasing), and `.github/workflows/fuzz-nightly.yml` fuzzes main
 every night (see Fuzzing).
 
 ## Conventions
@@ -402,34 +402,38 @@ these are the rest:
 
 ## Releasing
 
-Publishing is done by `.github/workflows/release.yml` when a `vX.Y.Z` tag is
-pushed. There is no crates.io token to keep: the workflow gets a short-lived
-one through crates.io trusted publishing, which the crate's settings on
-crates.io allow only for this repository, `release.yml` and the `release`
-environment.
+Publishing is done by `.github/workflows/release.yml` when a merge to main
+bumps the version in `Cargo.toml`. There is no crates.io token to keep: the
+workflow gets a short-lived one through crates.io trusted publishing, which
+the crate's settings on crates.io allow only for this repository,
+`release.yml` and the `release` environment.
 
-1. In a pull request, bump `version` in `Cargo.toml` (below 1.0, a breaking
-   change means 0.1.x → 0.2.0), update the README if the API changed, and run
-   `scripts/check.sh` so `ci/no_std_bin/Cargo.lock` picks up the new version.
-2. Merge it, then tag the merge commit on main and push the tag:
-   `git tag -a vX.Y.Z -m "cord-rs X.Y.Z" && git push origin vX.Y.Z`.
-   There is no need to wait for CI first.
-3. The workflow's `verify` job checks that the tag matches `Cargo.toml` and
-   is on main, waits for the full CI run on that commit to pass (Miri and the
-   sanitizers included), then runs `cargo semver-checks check-release`
-   against the latest crates.io version and `cargo publish --dry-run`. Only
-   then does the `publish` job run `cargo publish` and create the GitHub
-   release, with notes generated from the merged pull requests (marked as a
-   pre-release for a tag like `v0.2.0-rc.1`).
+1. In a pull request titled `chore: release vX.Y.Z`, bump `version` in
+   `Cargo.toml` (below 1.0, a breaking change means 0.1.x → 0.2.0), update
+   the README if the API changed, and run `scripts/check.sh` so
+   `ci/no_std_bin/Cargo.lock` picks up the new version.
+2. Merge it. That's all: don't tag anything by hand.
+3. The workflow runs on every merge that changes `Cargo.toml`. If the version
+   there already has a `vX.Y.Z` tag, it stops. Otherwise its `verify` job
+   waits for the full CI run on that commit to pass (Miri and the sanitizers
+   included), then runs `cargo semver-checks check-release` against the
+   latest crates.io version and `cargo publish --dry-run`. Only then does the
+   `publish` job run `cargo publish`, tag the commit `vX.Y.Z` and create the
+   GitHub release, with notes generated from the merged pull requests
+   (marked as a pre-release for a version like `0.2.0-rc.1`).
 
-Tags are released one at a time, in the order they were pushed.
+The tag is created only after publishing, so an untagged version is an
+unreleased one. Don't push `vX.Y.Z` tags yourself: the workflow would take
+that version as released and skip it. Releases run one at a time, in the
+order they were merged.
 
-If `verify` fails before anything is published, fix it on main, then move
-the tag (`git tag -fa vX.Y.Z -m ... <commit> && git push -f origin vX.Y.Z`)
-or bump to the next version. If `publish` fails after the crate is on
-crates.io, "Re-run failed jobs" skips the publish and finishes the GitHub
-release. A version already on crates.io counts as published only from the
-tagged commit itself (the `.cargo_vcs_info.json` in the published package
-records its commit); from any other commit `verify` fails, because
-crates.io versions can't be deleted or overwritten, only yanked
-(`cargo yank --version X.Y.Z`). Release the next version instead.
+If `verify` fails before anything is published, fix it on main, then either
+run the workflow again from the Actions tab ("Run workflow" on main, which
+releases main's current version) or bump to the next version. If `publish`
+fails after the crate is on crates.io, "Re-run failed jobs" skips the
+publish and finishes the tag and the GitHub release. A version already on
+crates.io counts as published only from the released commit itself (the
+`.cargo_vcs_info.json` in the published package records its commit); from
+any other commit `verify` fails, because crates.io versions can't be deleted
+or overwritten, only yanked (`cargo yank --version X.Y.Z`). Release the next
+version instead.
