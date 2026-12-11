@@ -1,0 +1,26 @@
+# Weekly dependency updates (#61). Security updates for vulnerable
+# dependencies come separately, from Dependabot security updates when it's
+# enabled in the repository's settings.
+version: 2
+updates:
+  # The crate's Cargo.lock and Cargo.toml, and ci/no_std_bin's (a separate
+  # workspace with its own lockfile). No `versioning-strategy`: Cargo's
+  # default updates Cargo.lock and raises a requirement in Cargo.toml only
+  # when a new release falls outside it, which keeps the declared minimum
+  # versions as low as they can be for dependents.
+  - package-ecosystem: cargo
+    directories: ["/", "/ci/no_std_bin"]
+    schedule:
+      interval: weekly
+    # Minor and patch updates in one pull request per directory; a new
+    # semver-incompatible release gets its own.
+    groups:
+      cargo:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

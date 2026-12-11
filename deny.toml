@@ -1,0 +1,48 @@
+# cargo-deny's configuration, for the crate and for ci/no_std_bin (its own
+# workspace and lockfile): CI's `deny` job runs `cargo deny check` on both.
+# Locally: `cargo install cargo-deny --locked`, then `cargo deny check`, and
+# `cargo deny --manifest-path ci/no_std_bin/Cargo.toml --config deny.toml check`.
+# Reference: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Check every optional dependency (`bytes`, `serde`) too, not just the
+# default feature set. Dev-dependencies are included for advisories, bans
+# and sources; the license check skips them, since they never ship.
+all-features = true
+
+[advisories]
+# The RustSec advisory database. Vulnerabilities and unsound crates are
+# errors by default; also reject unmaintained crates anywhere in the tree,
+# and yanked versions in Cargo.lock (Cargo.lock once carried a yanked serde
+# that nothing reported, #61).
+unmaintained = "all"
+yanked = "deny"
+# Accepted advisories go here, each with the reason it doesn't apply:
+# ignore = [{ id = "RUSTSEC-YYYY-NNNN", reason = "..." }]
+ignore = []
+
+[licenses]
+# Every license a shipped dependency may use. cord-rs itself is Apache-2.0,
+# and all of these are permissive and compatible with it.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.9
+# ci/no_std_bin (checked with this file too) needs only some of them.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Unpublished crates (ci/no_std_bin, `publish = false`) have no license.
+ignore = true
+
+[bans]
+# Two versions of one crate in the tree is worth knowing about, but often
+# not ours to fix (it comes from dependencies' own requirements).
+multiple-versions = "warn"
+# `*` requirements make a crate's dependency floor meaningless. Path
+# dependencies of unpublished crates (ci/no_std_bin's `cord-rs`) are exempt.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: no git dependencies and no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
