@@ -1859,6 +1859,13 @@ impl CordRepBtree {
         }
     }
 
+    /// Extra capacity is only useful on the last flat of a multi-flat write.
+    #[inline]
+    fn growth_extra(target: usize, len: usize) -> usize {
+        let tail = if len <= flat::MAX_FLAT_LENGTH { len } else { (len - 1) % flat::MAX_FLAT_LENGTH + 1 };
+        target.saturating_sub(tail)
+    }
+
     /// Adds `data` to `tree`, appending/prepending into spare leaf capacity
     /// where possible and creating new leaves for the rest.
     ///
@@ -1867,7 +1874,7 @@ impl CordRepBtree {
     /// `tree` must be a non-null pointer to a live, well-formed btree node;
     /// the caller donates its reference, consumed by this call and
     /// transferred to the returned tree.
-    unsafe fn add_data<const IS_BACK: bool>(
+    unsafe fn add_data<const IS_BACK: bool, const STREAM: bool>(
         mut tree: *mut CordRepBtree,
         mut data: &[u8],
         extra: usize,
@@ -1880,6 +1887,56 @@ impl CordRepBtree {
             let mut depth = tree.height();
             let mut ops = StackOperations::<IS_BACK>::new();
             let leaf = ops.build_stack(tree, depth);
+
+            // Size growth by the most recent run at this end. A shared path
+            // breaks the run. Reserve conservatively until reuse is observed.
+            let extra = if STREAM && leaf.size() != 0 {
+                let edge = leaf.edge_at::<IS_BACK>();
+                if !edge.is_flat() {
+                    0
+                } else if !ops.owned(depth) || !edge.ref_is_one() {
+                    let len = edge.length();
+                    if len == data.len() { 0 } else { len.clamp(64, 1024).saturating_sub(data.len()) }
+                } else {
+                    let len = edge.length();
+                    let ceiling = if !IS_BACK && data.len() < 64 {
+                        1024 - flat::FLAT_OVERHEAD
+                    } else {
+                        flat::MAX_FLAT_LENGTH
+                    };
+                    let target = if leaf.size() == 1 && tree.length() == len {
+                        (len * 2).min(256)
+                    } else {
+                        (len * 2).min(ceiling)
+                    };
+                    if !IS_BACK {
+                        // Fill this flat with the suffix, leaving the earlier
+                        // bytes in order for the ordinary insertion path.
+                        let take = (flat::capacity(edge) - len).min(data.len());
+                        if len <= flat::MAX_FLAT_LENGTH && (take == data.len() || take >= 64) {
+                            let rest = data.len() - take;
+                            let dst = flat::data(edge);
+                            core::ptr::copy(dst, dst.add(take), len);
+                            core::ptr::copy_nonoverlapping(data.as_ptr().add(rest), dst, take);
+                            edge.set_length(len + take);
+                            leaf.add_length(take);
+                            let result = OpResult { tree: leaf, action: Action::InPlace };
+                            let grown = ops.unwind::<false>(tree, depth, take, result);
+                            if rest == 0 {
+                                return grown;
+                            }
+                            return Self::prepend_data(
+                                grown,
+                                &data[..rest],
+                                Self::growth_extra(target, rest),
+                            );
+                        }
+                    }
+                    Self::growth_extra(target, data.len())
+                }
+            } else {
+                extra
+            };
 
             // If there is capacity in the last leaf, append as much as possible
             // into it.
@@ -2025,6 +2082,24 @@ impl CordRepBtree {
         }
     }
 
+    /// Grows a borrowed slice stream at the back edge.
+    ///
+    /// # Safety
+    ///
+    /// Same as [`append_data`](Self::append_data).
+    pub(crate) unsafe fn append_slice(tree: *mut CordRepBtree, data: &[u8]) -> *mut CordRepBtree {
+        unsafe { Self::add_data::<BACK, true>(tree, data, 0) }
+    }
+
+    /// Grows a borrowed slice stream at the front edge.
+    ///
+    /// # Safety
+    ///
+    /// Same as [`prepend_data`](Self::prepend_data).
+    pub(crate) unsafe fn prepend_slice(tree: *mut CordRepBtree, data: &[u8]) -> *mut CordRepBtree {
+        unsafe { Self::add_data::<FRONT, true>(tree, data, 0) }
+    }
+
     /// Appends `data` to `tree`. `extra` is a hint for additional capacity to
     /// allocate in any newly created flat. Data of any size is supported.
     ///
@@ -2039,7 +2114,7 @@ impl CordRepBtree {
         data: &[u8],
         extra: usize,
     ) -> *mut CordRepBtree {
-        unsafe { Self::add_data::<BACK>(tree, data, extra) }
+        unsafe { Self::add_data::<BACK, false>(tree, data, extra) }
     }
 
     /// Prepends `data` to `tree`. See [`append_data`](Self::append_data).
@@ -2053,7 +2128,7 @@ impl CordRepBtree {
         data: &[u8],
         extra: usize,
     ) -> *mut CordRepBtree {
-        unsafe { Self::add_data::<FRONT>(tree, data, extra) }
+        unsafe { Self::add_data::<FRONT, false>(tree, data, extra) }
     }
 
     // --- Sub trees ----------------------------------------------------------
