@@ -131,10 +131,14 @@ repo=https://github.com/avityuk/cord-rs
 command -v git-cliff >/dev/null || die "needs git-cliff: cargo install git-cliff --locked"
 [[ -z $(git status --porcelain) ]] || die "the working tree has uncommitted changes"
 
-# --quiet also hides why a tag update is rejected ("would clobber existing
-# tag": a local tag that differs from GitHub's), so name that cause here.
-git fetch --quiet origin main --tags ||
-  die "git fetch origin main --tags failed; if a local tag differs from GitHub's, replace it with: git fetch --force origin tag vX.Y.Z"
+# Without --quiet, so that a failure can show git's own lines: --quiet also
+# hides the one naming a rejected tag ("! [rejected] v0.1.3 -> v0.1.3 (would
+# clobber existing tag)", a local tag that differs from GitHub's). On
+# success the output is dropped.
+if ! fetch_out=$(git fetch origin main --tags 2>&1); then
+  printf '%s\n' "$fetch_out" >&2
+  die "git fetch origin main --tags failed (output above). If it rejected a tag, the local one differs from GitHub's: replace it with git fetch --force origin tag <tag>"
+fi
 ! git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null || die "$tag is already tagged (released)"
 ! git rev-parse --quiet --verify "refs/heads/$branch" >/dev/null || die "branch $branch already exists"
 
