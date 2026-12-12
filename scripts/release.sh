@@ -34,6 +34,9 @@ die() {
   echo "error: $*" >&2
   exit 1
 }
+# Any other failing command stops the script (set -e). Say which one, as some
+# fail without printing anything.
+trap 'echo "error: line $LINENO: \`$BASH_COMMAND\` failed" >&2' ERR
 
 # A version Cargo accepts for a release: MAJOR.MINOR.PATCH, numbers without
 # leading zeros and at most u64::MAX, and an optional pre-release of
@@ -128,7 +131,14 @@ repo=https://github.com/avityuk/cord-rs
 command -v git-cliff >/dev/null || die "needs git-cliff: cargo install git-cliff --locked"
 [[ -z $(git status --porcelain) ]] || die "the working tree has uncommitted changes"
 
-git fetch --quiet origin main --tags
+# Without --quiet, so that a failure can show git's own lines: --quiet also
+# hides the one naming a rejected tag ("! [rejected] v0.1.3 -> v0.1.3 (would
+# clobber existing tag)", a local tag that differs from GitHub's). On
+# success the output is dropped.
+if ! fetch_out=$(git fetch origin main --tags 2>&1); then
+  printf '%s\n' "$fetch_out" >&2
+  die "git fetch origin main --tags failed (output above). If it rejected a tag, the local one differs from GitHub's: replace it with git fetch --force origin tag <tag>"
+fi
 ! git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null || die "$tag is already tagged (released)"
 ! git rev-parse --quiet --verify "refs/heads/$branch" >/dev/null || die "branch $branch already exists"
 
