@@ -126,3 +126,30 @@ fn holding_a_snapshot_does_not_reserve_a_full_flat_per_small_write() {
         assert!(c.estimated_memory_usage(cord_rs::MemoryAccounting::TotalMorePrecise) < 5 * c.len());
     }
 }
+
+#[test]
+fn small_headers_and_trailers_on_shared_payloads_stay_compact() {
+    use cord_rs::MemoryAccounting::TotalMorePrecise;
+
+    let bytes = vec![19; 1400];
+    for body in [Cord::copy_from_slice(&bytes), Cord::from(bytes.clone())] {
+        let base = body.estimated_memory_usage(TotalMorePrecise);
+        for pieces in [1, 6] {
+            let mut message = body.clone();
+            for _ in 0..pieces {
+                message.prepend(&[27; 8][..]);
+            }
+            message.append(&[61; 16][..]);
+            let mut expected = vec![27; 8 * pieces];
+            expected.extend_from_slice(&bytes);
+            expected.extend_from_slice(&[61; 16]);
+            check(&message, &expected);
+            check(&body, &bytes);
+
+            // Allow room for the leaf, headers, trailer and allocation
+            // rounding, but catch reserving a KiB for a single field.
+            let total = message.estimated_memory_usage(TotalMorePrecise);
+            assert!(total <= base + 512, "base {base}, framed {total}");
+        }
+    }
+}

@@ -1892,11 +1892,29 @@ impl CordRepBtree {
             // breaks the run. Reserve conservatively until reuse is observed.
             let extra = if STREAM && leaf.size() != 0 {
                 let edge = leaf.edge_at::<IS_BACK>();
+                // A copied run after an adopted buffer can benefit from
+                // a fresh flat with spare room. Avoid predicting a run for
+                // a small trailer on a shared payload, even on a private path.
                 if !edge.is_flat() {
-                    0
+                    if IS_BACK
+                        && ops.owned(depth)
+                        && (depth != 0 || leaf.size() > 2)
+                        && (edge.ref_is_one() || data.len() > 64)
+                    {
+                        (1024_usize).saturating_sub(data.len())
+                    } else {
+                        0
+                    }
                 } else if !ops.owned(depth) || !edge.ref_is_one() {
                     let len = edge.length();
-                    if len == data.len() { 0 } else { len.clamp(64, 1024).saturating_sub(data.len()) }
+                    // A small header or trailer is a poor reason to reserve
+                    // space proportional to a large shared flat. Keep the
+                    // usual growth policy on the private path below.
+                    if len == data.len() || (len > 1024 && data.len() <= 64) {
+                        0
+                    } else {
+                        len.clamp(64, 1024).saturating_sub(data.len())
+                    }
                 } else {
                     let len = edge.length();
                     let ceiling = if !IS_BACK && data.len() < 64 {
