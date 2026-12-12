@@ -146,8 +146,12 @@ impl Analysis {
         clippy::cast_sign_loss,
         reason = "the total is a non-negative approximation of a byte count"
     )]
+    fn total_bytes(&self) -> usize {
+        self.total as usize
+    }
+
     fn run(mode: Mode, rep: RepRef<'_>) -> usize {
-        Self::analyze(mode, rep).total as usize
+        Self::analyze(mode, rep).total_bytes()
     }
 
     fn analyze(mode: Mode, rep: RepRef<'_>) -> Self {
@@ -241,7 +245,7 @@ mod tests {
         assert!(rep.is_btree());
         let precise = Analysis::analyze(Mode::TotalMorePrecise, rep);
         assert!(precise.counted.is_empty(), "{} nodes remembered", precise.counted.len());
-        assert_eq!(precise.total, Analysis::analyze(Mode::Total, rep).total);
+        assert_eq!(precise.total_bytes(), Analysis::run(Mode::Total, rep));
     }
 
     #[test]
@@ -253,7 +257,7 @@ mod tests {
         let big = Cord::from(&[b'x'; 3000][..]);
         let big_rep = big.tree_ref().expect("a 3000-byte cord is a tree");
         assert!(big_rep.is_flat(), "a single flat");
-        let big_size = Analysis::analyze(Mode::Total, big_rep).total;
+        let big_size = Analysis::run(Mode::Total, big_rep);
         let mut cord = Cord::new();
         for i in 0..usize::from(n) {
             cord.append(big.slice(i * 30..i * 30 + 1024));
@@ -263,7 +267,7 @@ mod tests {
         assert!(rep.is_btree());
         let precise = Analysis::analyze(Mode::TotalMorePrecise, rep);
         assert_eq!(precise.counted.len(), 1);
-        let total = Analysis::analyze(Mode::Total, rep).total;
-        assert_eq!(total - precise.total, f64::from(n - 1) * big_size);
+        let total = Analysis::run(Mode::Total, rep);
+        assert_eq!(total - precise.total_bytes(), usize::from(n - 1) * big_size);
     }
 }
