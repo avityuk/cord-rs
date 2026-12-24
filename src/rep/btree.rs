@@ -934,13 +934,19 @@ impl<'a> BtreeRef<'a> {
 /// The longest shared flat that an append copies to go on filling the copy.
 ///
 /// A longer one is at least half full, so that leaving it wastes no more than
-/// it holds, while the copy would take much memory if the clones are kept.
-/// (Flats from a large `CordBuffer` may be emptier, but do not come in runs.)
+/// it holds, while the copy would take much memory if the clones turn out to be
+/// kept. (Flats from a large `CordBuffer` may be emptier, but do not come in
+/// runs.)
 const MAX_COPIED_LENGTH: usize = 2048;
 
 /// The payload of the small flat (512 bytes in total) that such a copy goes
 /// into if it fits, so that a kept clone costs about that much, not 4 KiB.
 const SMALL_COPY_LENGTH: usize = 512 - flat::FLAT_OVERHEAD;
+
+/// Below this growth hint, appends mostly do not find out whether clones are
+/// kept: at most this much capacity is lost per clone, and small cords ask for a
+/// new flat on most appends, so that finding out would slow them down.
+const MIN_ADAPTED_GROWTH: usize = 1024;
 
 // --- Stack operations -------------------------------------------------------
 
@@ -1870,51 +1876,123 @@ impl CordRepBtree {
         }
     }
 
-    /// If the last flat is shared and has room for `data`, replaces it in `leaf`
-    /// by a copy with `data` appended, instead of taking a reference on it.
+    /// Returns about how many bytes were appended since the newest clone that is
+    /// still alive was made, or `None` if there seems to be no such clone, or
+    /// if newer ones were dropped before `data` is appended.
     ///
-    /// While a clone shares a flat, nobody can fill it up, and once another edge
-    /// follows it, nobody ever will. So with a clone alive on every small
-    /// append, each would strand up to a whole flat (GitHub issue #80). The copy
-    /// has spare capacity for later appends, and the old flat goes away with the
-    /// last clone.
+    /// An append copies the nodes that it shares with a clone, and both copies
+    /// then refer to the same other edges. So edges that a living clone has too
+    /// have more than one reference, and get back to one when it is dropped.
+    /// The clones made since the last append only share the root, and do not
+    /// count here.
     ///
-    /// If the clones are kept instead, the copies come on top of the old flats.
-    /// Three limits bound that: a copy that fits a small flat gets one
-    /// ([`SMALL_COPY_LENGTH`]), long flats are not copied
-    /// ([`MAX_COPIED_LENGTH`]), and neither is more than `extra` bytes, a tenth
-    /// of the cord.
+    /// This is a guess. Only the leaf and the one before it are looked at, and
+    /// other threads may drop their clones at any time. The result is the length
+    /// of the last edges that are not shared, including bytes older than the
+    /// clone that [`copy_shared_flat`](Self::copy_shared_flat) copied. It is
+    /// `None` too if even the last edge is shared, as after truncating.
     ///
     /// # Safety
     ///
-    /// `leaf` must be a live, well-formed leaf node, borrowed; as for
-    /// [`set_edge`](Self::set_edge), it is changed in place if `owned`, which
-    /// must be `true` only if all nodes down to it are privately owned.
+    /// `leaf` must be a live, well-formed leaf node and the last edge of
+    /// `parent`, if given; both are borrowed.
     #[inline]
+    unsafe fn appended_since_kept_clone(
+        leaf: *mut CordRepBtree,
+        parent: Option<NonNull<CordRepBtree>>,
+        data: &[u8],
+    ) -> Option<usize> {
+        unsafe {
+            // A clone shares the edges that are older than it, so that the first
+            // edge tells whether any is shared.
+            if leaf.edge(leaf.begin()).ref_get() == 1 {
+                let parent = parent?.as_ptr();
+                if parent.size() == 1 || parent.edge(parent.back() - 1).ref_get() == 1 {
+                    return None;
+                }
+            }
+            let mut appended = 0;
+            for index in (leaf.begin()..leaf.end()).rev() {
+                let edge = leaf.edge(index);
+                if edge.ref_get() > 1 {
+                    break;
+                }
+                // An append would have used the room in this flat, had it not
+                // been shared then. It is not any more, so probably that clone
+                // was dropped. (Or the flat came from a `CordBuffer`, or a cord
+                // was appended after it.)
+                let is_left_unused = index != leaf.back()
+                    && edge.tag() >= FLAT
+                    && flat::capacity(edge) - edge.length() >= data.len();
+                if is_left_unused {
+                    return None;
+                }
+                appended += edge.length();
+            }
+            (appended != 0).then_some(appended)
+        }
+    }
+
+    /// Appends `data` to `leaf`, whose last edge is shared: either copies the last
+    /// flat and appends to the copy, or returns the growth hint (at most `extra`)
+    /// for a new flat.
+    ///
+    /// While a clone shares a flat, nobody can fill it up, and once another edge
+    /// follows it, nobody ever will. So with a clone alive on every small
+    /// append, each would strand up to a whole flat (GitHub issue #80). What
+    /// helps depends on how long the clones live:
+    ///
+    /// - If they are dropped soon, copy the flat if it has room for `data`. The
+    ///   copy has spare capacity for later appends, and the old flat goes away
+    ///   with the last clone. Copies at most `extra` bytes, a tenth of the cord.
+    /// - If they are kept, the old flat stays anyway, and a copy would store its
+    ///   bytes twice. Instead, give a new flat only as much capacity as was
+    ///   filled since the last clone. Copy only if little is appended between
+    ///   clones and the result is small, so as not to end up with many tiny
+    ///   flats.
+    ///
+    /// # Safety
+    ///
+    /// `leaf` must be a live, well-formed leaf node and the last edge of
+    /// `parent`, if given; both are borrowed. As for
+    /// [`set_edge`](Self::set_edge), `leaf` is changed in place if `owned`,
+    /// which must be `true` only if all nodes down to it are privately owned.
+    #[inline(never)]
     unsafe fn copy_shared_flat(
         leaf: *mut CordRepBtree,
+        parent: Option<NonNull<CordRepBtree>>,
         owned: bool,
         data: &[u8],
         extra: usize,
-    ) -> Option<OpResult> {
+    ) -> Result<OpResult, usize> {
         unsafe {
             let last = leaf.edge_at::<BACK>();
-            if last.tag() < FLAT || (owned && last.ref_is_one()) {
-                return None;
+            if last.tag() < FLAT {
+                return Err(extra);
             }
             let length = last.length();
-            let spare = flat::capacity(last) - length;
-            if length > extra.min(MAX_COPIED_LENGTH) || data.len() > spare {
-                return None;
-            }
+            // No overflow: `append_slice` checked the length of the whole cord.
             let total = length + data.len();
-            // `total` may exceed the largest flat that `flat::new` creates, if
-            // `last` came from a `CordBuffer`.
-            if total > flat::MAX_FLAT_LENGTH {
-                return None;
+            // Keep small cords fast: leave early if a copy is ruled out, or if
+            // clones are probably kept and the copy would be too long for that.
+            let is_first_shared = || leaf.edge(leaf.begin()).ref_get() > 1;
+            if extra < MIN_ADAPTED_GROWTH && (length > extra || total > extra / 2 && is_first_shared()) {
+                return Err(extra);
             }
-            // What a new flat for `data` alone would get, unless small.
             let mut capacity = data.len().saturating_add(extra);
+            if let Some(appended) = Self::appended_since_kept_clone(leaf, parent, data) {
+                if appended > SMALL_COPY_LENGTH || total > SMALL_COPY_LENGTH.min(extra / 2) {
+                    return Err(extra.min(appended.saturating_sub(data.len())));
+                }
+                capacity = capacity.min(total + appended);
+            } else {
+                // `total` may exceed the largest flat that `flat::new` creates,
+                // if `last` came from a `CordBuffer`.
+                let has_room = data.len() <= flat::capacity(last) - length && total <= flat::MAX_FLAT_LENGTH;
+                if length > extra.min(MAX_COPIED_LENGTH) || !has_room {
+                    return Err(extra);
+                }
+            }
             if total <= SMALL_COPY_LENGTH {
                 capacity = capacity.min(SMALL_COPY_LENGTH);
             }
@@ -1923,7 +2001,7 @@ impl CordRepBtree {
             core::ptr::copy_nonoverlapping(flat::data(last), dst, length);
             core::ptr::copy_nonoverlapping(data.as_ptr(), dst.add(length), data.len());
             new.set_length(total);
-            Some(Self::set_edge::<BACK>(leaf, owned, new, data.len()))
+            Ok(Self::set_edge::<BACK>(leaf, owned, new, data.len()))
         }
     }
 
@@ -1949,8 +2027,21 @@ impl CordRepBtree {
             let mut ops = StackOperations::<IS_BACK>::new();
             let leaf = ops.build_stack(tree, depth);
 
-            if IS_BACK && let Some(result) = Self::copy_shared_flat(leaf, ops.owned(depth), data, extra) {
-                return ops.unwind::<false>(tree, depth, original_data_size, result);
+            let mut extra = extra;
+            if IS_BACK {
+                let owned = ops.owned(depth);
+                let parent = || depth.checked_sub(1).map(|depth| ops.stack[depth]);
+                if !owned || !leaf.edge_at::<BACK>().ref_is_one() {
+                    match Self::copy_shared_flat(leaf, parent(), owned, data, extra) {
+                        Ok(result) => return ops.unwind::<false>(tree, depth, original_data_size, result),
+                        Err(hint) => extra = hint,
+                    }
+                } else if extra >= MIN_ADAPTED_GROWTH
+                    && let Some(appended) = Self::appended_since_kept_clone(leaf, parent(), data)
+                {
+                    // The next clone is likely to come before a whole flat is full.
+                    extra = extra.min(appended.saturating_sub(data.len()));
+                }
             }
 
             // If there is capacity in the last leaf, append as much as possible
