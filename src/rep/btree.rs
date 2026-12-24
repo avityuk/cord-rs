@@ -931,6 +931,11 @@ impl<'a> BtreeRef<'a> {
     }
 }
 
+/// The fewest flats that an append merges into one: with fewer, appends with a
+/// clone alive on each would merge on nearly every one, with more, short flats
+/// would stay behind in every leaf.
+const MIN_MERGED_FLATS: usize = 3;
+
 // --- Stack operations -------------------------------------------------------
 
 /// Builds a left-most or right-most "leg" from the root to the leaf level and
@@ -1859,6 +1864,164 @@ impl CordRepBtree {
         }
     }
 
+    /// Appends `data` (one flat's worth) to a tree whose last leaf `leaf` is full
+    /// and shared, or ends in a shared flat, by merging the last flats of `leaf`
+    /// into one first. Returns `None`, having done nothing, if they are not
+    /// small enough for that.
+    ///
+    /// Appends that find a clone alive start a new flat each time, without spare
+    /// capacity (see [`add_data`](Self::add_data)); this is what keeps such flats
+    /// from piling up. The clones may be kept and hold on to the old flats, so the
+    /// merged flat may be additional memory. It is paid for by what was saved
+    /// before: without the clones' effect on capacity, each of these flats would
+    /// have been allocated with room for a tenth of the tree, `saved` bytes or
+    /// more. Every flat of the run but the first pays `saved` less its own size;
+    /// the saving of the first one stays with the merged flat, which is no
+    /// smaller. So with every clone kept, the tree and its clones still take no
+    /// more memory than if the flats had been allocated at full size and never
+    /// merged.
+    ///
+    /// The flats may also come from elsewhere, such as another cord, or the tree
+    /// may have grown at the front since. Then an append may cost a little more,
+    /// but the merged flat is not much larger than the one that `data` alone
+    /// would have got without the clones' effect.
+    ///
+    /// # Safety
+    ///
+    /// `ops` must hold the stack built for `tree` down to its last leaf `leaf`
+    /// at `depth`; `tree` is consumed as by [`add_data`](Self::add_data) if the
+    /// result is `Some`. The last edge of `leaf` must be a flat.
+    #[inline(never)]
+    unsafe fn merge_tail<const IS_BACK: bool>(
+        ops: &mut StackOperations<IS_BACK>,
+        tree: *mut CordRepBtree,
+        depth: usize,
+        leaf: *mut CordRepBtree,
+        data: &[u8],
+        extra: usize,
+    ) -> Option<*mut CordRepBtree> {
+        unsafe {
+            if data.len() > flat::MAX_FLAT_LENGTH {
+                return None;
+            }
+            // A run of at most `limit` bytes starts after nine tenths of the tree,
+            // so that `limit` is a lower bound of the tenth for each of its flats.
+            let limit = tree.length() / 10;
+            let limit = (limit - limit / 10).min(flat::MAX_FLAT_LENGTH);
+            let saved = (limit + flat::FLAT_OVERHEAD).max(flat::MIN_FLAT_SIZE);
+            let end = leaf.end();
+            let mut first = end;
+            let mut length = 0;
+            let mut sum = 0; // bytes in the edges from `index`
+            let mut paid = 0; // allocated size of the edges after `index`
+            for index in (leaf.begin()..end).rev() {
+                let edge = leaf.edge(index);
+                if edge.tag() < FLAT {
+                    break;
+                }
+                sum += edge.length();
+                if sum > limit {
+                    break;
+                }
+                let size = flat::allocated_size(edge);
+                let merged = flat::round_up_for_tag(sum + flat::FLAT_OVERHEAD).max(flat::MIN_FLAT_SIZE);
+                let count = end - index;
+                if count >= MIN_MERGED_FLATS && merged >= size && merged + paid <= (count - 1) * saved {
+                    first = index;
+                    length = sum;
+                }
+                paid += size;
+            }
+            if first == end {
+                return None;
+            }
+            let new = flat::new(length);
+            let mut dst = flat::data(new);
+            for index in first..end {
+                let edge = leaf.edge(index);
+                core::ptr::copy_nonoverlapping(flat::data(edge), dst, edge.length());
+                dst = dst.add(edge.length());
+            }
+            new.set_length(length);
+            // The length of the leaf does not change.
+            let result = if ops.owned(depth) {
+                let old = (*leaf).edges;
+                leaf.set_edge_ptr(first, new);
+                leaf.set_end(first + 1);
+                for &edge in &old[first..end] {
+                    unref(edge);
+                }
+                OpResult { tree: leaf, action: Action::InPlace }
+            } else {
+                let copy = Self::copy_raw(leaf, leaf.length());
+                copy.set_edge_ptr(first, new);
+                copy.set_end(first + 1);
+                for index in copy.begin()..first {
+                    ref_rep(copy.edge(index));
+                }
+                OpResult { tree: copy, action: Action::Copied }
+            };
+            // There is room after `first` now for the one flat that `data` needs.
+            Self::fill_one_flat::<BACK>(result.tree, first + 1, data, extra);
+            result.tree.set_end(first + 2);
+            result.tree.add_length(data.len());
+            Some(ops.unwind::<false>(tree, depth, data.len(), result))
+        }
+    }
+
+    /// Appends `data` to a tree whose last flat is private, but shorter than a
+    /// tenth of what precedes it: an append that found a clone alive created it
+    /// without spare capacity. Returns `None`, having done nothing, if the flat
+    /// is not that short after all.
+    ///
+    /// Replaces it with a flat of twice the length, but no longer than the tenth
+    /// that it would have had from the start without the clone, and fills that.
+    /// So the tree never takes more memory than it would then, and its flats
+    /// end where they would then.
+    ///
+    /// # Safety
+    ///
+    /// `ops` must hold the stack built for `tree` down to its last leaf `leaf`
+    /// at `depth`, all of it privately owned, as is the last edge of `leaf`;
+    /// `tree` is consumed as by [`add_data`](Self::add_data) if the result is
+    /// `Some`.
+    #[inline(never)]
+    unsafe fn grow_tail<const IS_BACK: bool>(
+        ops: &mut StackOperations<IS_BACK>,
+        tree: *mut CordRepBtree,
+        depth: usize,
+        leaf: *mut CordRepBtree,
+        data: &[u8],
+        extra: usize,
+    ) -> Option<*mut CordRepBtree> {
+        unsafe {
+            let last = leaf.edge_at::<BACK>();
+            if last.tag() < FLAT {
+                return None;
+            }
+            let length = last.length();
+            let limit = ((tree.length() - length) / 10).min(flat::MAX_FLAT_LENGTH);
+            if flat::capacity(last) >= limit {
+                return None;
+            }
+            let total = (length + data.len()).min(limit);
+            let new = flat::new((2 * length).clamp(total, limit));
+            let added = data.len().min(flat::capacity(new) - length);
+            let dst = flat::data(new);
+            core::ptr::copy_nonoverlapping(flat::data(last), dst, length);
+            core::ptr::copy_nonoverlapping(data.as_ptr(), dst.add(length), added);
+            new.set_length(length + added);
+            let result = Self::set_edge::<BACK>(leaf, true, new, added);
+            let tree = ops.unwind::<false>(tree, depth, added, result);
+            // What does not fit goes into new flats as usual.
+            Some(if added == data.len() {
+                tree
+            } else {
+                Self::add_data::<IS_BACK>(tree, &data[added..], extra)
+            })
+        }
+    }
+
     /// Adds `data` to `tree`, appending/prepending into spare leaf capacity
     /// where possible and creating new leaves for the rest.
     ///
@@ -1880,6 +2043,30 @@ impl CordRepBtree {
             let mut depth = tree.height();
             let mut ops = StackOperations::<IS_BACK>::new();
             let leaf = ops.build_stack(tree, depth);
+
+            let mut extra = extra;
+            if IS_BACK {
+                let last = leaf.edge_at::<BACK>();
+                if !ops.owned(depth) || !last.ref_is_one() {
+                    if last.tag() >= FLAT {
+                        // While a clone shares the last flat, nobody can fill it up,
+                        // and nobody will fill the new one either if the next append
+                        // finds a clone again (GitHub issue #80). So give the new
+                        // flat only as much room as the last one used; `grow_tail`
+                        // makes up for it if more is needed.
+                        extra = extra.min(last.length().saturating_sub(data.len()));
+                        if leaf.size() == leaf.capacity()
+                            && let Some(tree) = Self::merge_tail(&mut ops, tree, depth, leaf, data, extra)
+                        {
+                            return tree;
+                        }
+                    }
+                } else if last.length() < tree.length().div_ceil(11)
+                    && let Some(tree) = Self::grow_tail(&mut ops, tree, depth, leaf, data, extra)
+                {
+                    return tree;
+                }
+            }
 
             // If there is capacity in the last leaf, append as much as possible
             // into it.
