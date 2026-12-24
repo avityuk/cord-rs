@@ -931,6 +931,17 @@ impl<'a> BtreeRef<'a> {
     }
 }
 
+/// The longest shared flat that an append copies to go on filling the copy.
+///
+/// A longer one is at least half full, so that leaving it wastes no more than
+/// it holds, while the copy would take much memory if the clones are kept.
+/// (Flats from a large `CordBuffer` may be emptier, but do not come in runs.)
+const MAX_COPIED_LENGTH: usize = 2048;
+
+/// The payload of the small flat (512 bytes in total) that such a copy goes
+/// into if it fits, so that a kept clone costs about that much, not 4 KiB.
+const SMALL_COPY_LENGTH: usize = 512 - flat::FLAT_OVERHEAD;
+
 // --- Stack operations -------------------------------------------------------
 
 /// Builds a left-most or right-most "leg" from the root to the leaf level and
@@ -1859,6 +1870,63 @@ impl CordRepBtree {
         }
     }
 
+    /// If the last flat is shared and has room for `data`, replaces it in `leaf`
+    /// by a copy with `data` appended, instead of taking a reference on it.
+    ///
+    /// While a clone shares a flat, nobody can fill it up, and once another edge
+    /// follows it, nobody ever will. So with a clone alive on every small
+    /// append, each would strand up to a whole flat (GitHub issue #80). The copy
+    /// has spare capacity for later appends, and the old flat goes away with the
+    /// last clone.
+    ///
+    /// If the clones are kept instead, the copies come on top of the old flats.
+    /// Three limits bound that: a copy that fits a small flat gets one
+    /// ([`SMALL_COPY_LENGTH`]), long flats are not copied
+    /// ([`MAX_COPIED_LENGTH`]), and neither is more than `extra` bytes, a tenth
+    /// of the cord.
+    ///
+    /// # Safety
+    ///
+    /// `leaf` must be a live, well-formed leaf node, borrowed; as for
+    /// [`set_edge`](Self::set_edge), it is changed in place if `owned`, which
+    /// must be `true` only if all nodes down to it are privately owned.
+    #[inline]
+    unsafe fn copy_shared_flat(
+        leaf: *mut CordRepBtree,
+        owned: bool,
+        data: &[u8],
+        extra: usize,
+    ) -> Option<OpResult> {
+        unsafe {
+            let last = leaf.edge_at::<BACK>();
+            if last.tag() < FLAT || (owned && last.ref_is_one()) {
+                return None;
+            }
+            let length = last.length();
+            let spare = flat::capacity(last) - length;
+            if length > extra.min(MAX_COPIED_LENGTH) || data.len() > spare {
+                return None;
+            }
+            let total = length + data.len();
+            // `total` may exceed the largest flat that `flat::new` creates, if
+            // `last` came from a `CordBuffer`.
+            if total > flat::MAX_FLAT_LENGTH {
+                return None;
+            }
+            // What a new flat for `data` alone would get, unless small.
+            let mut capacity = data.len().saturating_add(extra);
+            if total <= SMALL_COPY_LENGTH {
+                capacity = capacity.min(SMALL_COPY_LENGTH);
+            }
+            let new = flat::new(total.max(capacity));
+            let dst = flat::data(new);
+            core::ptr::copy_nonoverlapping(flat::data(last), dst, length);
+            core::ptr::copy_nonoverlapping(data.as_ptr(), dst.add(length), data.len());
+            new.set_length(total);
+            Some(Self::set_edge::<BACK>(leaf, owned, new, data.len()))
+        }
+    }
+
     /// Adds `data` to `tree`, appending/prepending into spare leaf capacity
     /// where possible and creating new leaves for the rest.
     ///
@@ -1880,6 +1948,10 @@ impl CordRepBtree {
             let mut depth = tree.height();
             let mut ops = StackOperations::<IS_BACK>::new();
             let leaf = ops.build_stack(tree, depth);
+
+            if IS_BACK && let Some(result) = Self::copy_shared_flat(leaf, ops.owned(depth), data, extra) {
+                return ops.unwind::<false>(tree, depth, original_data_size, result);
+            }
 
             // If there is capacity in the last leaf, append as much as possible
             // into it.
