@@ -2481,19 +2481,19 @@ impl CordRepBtree {
         }
     }
 
-    /// [`get_append_buffer`](Self::get_append_buffer) for a tree of height
-    /// `N`, or of any height if `N` is `MAX_DEPTH`. With a small known height
+    /// [`get_append_buffer`](Self::get_append_buffer) for a tree of at most
+    /// height `N`. Where the caller has compared the height with a small `N`,
     /// the compiler unrolls the walk and keeps the path in registers.
     ///
     /// # Safety
     ///
-    /// Same as for `get_append_buffer`, and `N` must be the height of `this`
-    /// or `MAX_DEPTH`.
+    /// Same as for `get_append_buffer`. Nothing depends on `N` for safety: for
+    /// a higher tree the walk ends at an inner node, which is not a flat.
     #[inline]
     unsafe fn extend_tail<const N: usize>(this: *mut CordRepBtree, size: usize) -> Option<(*mut u8, usize)> {
         unsafe {
-            debug_assert!(N == this.height() || N == MAX_DEPTH);
-            let depth = if N == MAX_DEPTH { this.height() } else { N };
+            let depth = this.height();
+            debug_assert!(depth <= N);
             let mut node = this;
             let mut stack = [core::ptr::null_mut::<CordRepBtree>(); N];
             for slot in stack.iter_mut().take(depth) {
