@@ -560,25 +560,29 @@ fn bench_diabolical(c: &mut Criterion) {
             (cord, queue)
         });
     });
-    // Many clones of one cord that each go on by themselves.
-    for (name, sizes) in [("append_16B", &[16][..]), ("append_16B_then_800B", &[16, 800])] {
-        g.bench_function(format!("{name}_to_64_clones"), |b| {
-            let patch = data(800);
-            let mut base = Cord::from(data(8192));
-            for _ in 0..3 {
-                let _shared = base.clone();
-                base.append(&patch[..192]);
-            }
-            b.iter(|| {
-                let mut clones = vec![base.clone(); 64];
-                for clone in &mut clones {
-                    for &size in sizes {
-                        clone.append(&patch[..size]);
+    // Many clones of one cord that each go on by themselves. The copied base
+    // fills its leaf, so each clone merges the last flats at its first append.
+    // The adopted base is one chunk, so its leaf has room and nothing is merged.
+    let bases = [("copied", Cord::copy_from_slice(&data(8192))), ("adopted", Cord::from(data(8192)))];
+    for (kind, mut base) in bases {
+        let patch = data(800);
+        for _ in 0..3 {
+            let _shared = base.clone();
+            base.append(&patch[..192]);
+        }
+        for (name, sizes) in [("append_16B", &[16][..]), ("append_16B_then_800B", &[16, 800])] {
+            g.bench_function(format!("{name}_to_64_clones_of_{kind}_base"), |b| {
+                b.iter(|| {
+                    let mut clones = vec![base.clone(); 64];
+                    for clone in &mut clones {
+                        for &size in sizes {
+                            clone.append(&patch[..size]);
+                        }
                     }
-                }
-                clones
+                    clones
+                });
             });
-        });
+        }
     }
     // Repeated split / overwrite / join, hostile to btrees.
     g.bench_function("split_insert_join_x100_on_1MiB", |b| {
