@@ -81,7 +81,7 @@ fn experimental_mixed_operations() {
 
 #[test]
 fn experimental_concurrent_snapshots() {
-    let base = Cord::from(vec![1; 1024]);
+    let base = Cord::from(vec![1; 2048]);
     let mut writer = Candidate::from(base.clone());
     writer.append(&[2; 16]);
     let mut reader = writer.clone();
@@ -96,7 +96,46 @@ fn experimental_concurrent_snapshots() {
             writer.append(&[3; 16]);
         }
     });
-    assert_eq!(base.len(), 1024);
-    check(&reader, &[&[1; 1024][..], &[2; 16], &[4; 16]].concat());
-    check(&writer, &[&[1; 1024][..], &[2; 16], &vec![3; if cfg!(miri) { 48 } else { 4064 }]].concat());
+    assert_eq!(base.len(), 2048);
+    check(&reader, &[&[1; 2048][..], &[2; 16], &[4; 16]].concat());
+    check(&writer, &[&[1; 2048][..], &[2; 16], &vec![3; if cfg!(miri) { 48 } else { 4064 }]].concat());
+}
+
+#[test]
+fn experimental_tag_and_size() {
+    assert_eq!(size_of::<Candidate>(), size_of::<Cord>());
+    for n in 0..=16 {
+        let data = vec![37; n];
+        let c = Candidate::from(Cord::copy_from_slice(&data));
+        let mut fork = c.clone();
+        for _ in 0..8 {
+            let snap = fork.clone();
+            let old = fork.len();
+            fork.append(&[91; 16]);
+            assert_eq!(snap.len(), old);
+            assert_eq!(snap.into_cord().len(), old);
+        }
+        check(&c, &data);
+        check(&fork, &[data, vec![91; 128]].concat());
+    }
+}
+
+#[test]
+fn experimental_cache_keeps_distinct_bounds() {
+    let base = Cord::from(vec![0; 8192]);
+    let mut c = Candidate::from(base.clone());
+    c.append(&[1; 16]);
+    let first = c.clone();
+    let mut sibling = first.clone();
+    sibling.append(&[2; 16]);
+    let mut other = c.clone();
+    other.append(&[3; 16]);
+    c.append(&[4; 16]);
+    let mut later = c.clone();
+    later.prepend(&[5; 16]);
+    for (version, suffix) in [(&first, &[1u8][..]), (&sibling, &[1, 2]), (&other, &[1, 3]), (&c, &[1, 4])] {
+        let expected: Vec<_> = suffix.iter().flat_map(|&v| [v; 16]).collect();
+        check(version, &[base.to_vec(), expected].concat());
+    }
+    check(&later, &[vec![5; 16], base.to_vec(), vec![1; 16], vec![4; 16]].concat());
 }
