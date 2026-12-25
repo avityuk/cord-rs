@@ -576,6 +576,30 @@ fn bench_hash(c: &mut Criterion) {
     g.finish();
 }
 
+// Each record reuses one block and adds a sequence of short writes.
+// A snapshot lives for each write while the block stays shared throughout.
+fn bench_shared_records(c: &mut Criterion) {
+    let mut g = c.benchmark_group("shared_records");
+    g.sample_size(20);
+    for (size, writes) in [(1460, 4), (4000, 6), (4000, 8), (4000, 11), (4000, 12), (4000, 16)] {
+        let block = Cord::copy_from_slice(&data(size));
+        g.bench_function(format!("{size}B_then_{writes}x16B_x2000"), |b| {
+            b.iter(|| {
+                let mut stream = Cord::new();
+                for _ in 0..2000 {
+                    stream.append(block.clone());
+                    for _ in 0..writes {
+                        let _snapshot = stream.clone();
+                        stream.append(&[1u8; 16][..]);
+                    }
+                }
+                stream
+            });
+        });
+    }
+    g.finish();
+}
+
 fn bench_diabolical(c: &mut Criterion) {
     let mut g = c.benchmark_group("diabolical");
     g.sample_size(20);
@@ -590,6 +614,65 @@ fn bench_diabolical(c: &mut Criterion) {
             cord
         });
     });
+    // The last few clones are still alive, as in a bounded send queue.
+    g.bench_function("append_16B_x4096_queue_of_8_clones", |b| {
+        b.iter(|| {
+            let mut cord = Cord::new();
+            let mut queue = std::collections::VecDeque::with_capacity(8);
+            for _ in 0..4096 {
+                if queue.len() == 8 {
+                    queue.pop_front();
+                }
+                queue.push_back(cord.clone());
+                cord.append(&[1u8; 16][..]);
+            }
+            (cord, queue)
+        });
+    });
+    // The original stays alive while its clone grows a private tail.
+    g.bench_function("append_16B_x65536_to_clone_of_live_32MiB_base", |b| {
+        let base = Cord::copy_from_slice(&data(32 << 20));
+        b.iter(|| {
+            let mut stream = base.clone();
+            for _ in 0..65536 {
+                let _snapshot = stream.clone();
+                stream.append(&[1u8; 16][..]);
+            }
+            stream
+        });
+    });
+    // The copied base fills a leaf. Its first branch can merge the suffix,
+    // and later branches can reuse it unless older snapshots mask the pattern.
+    // The adopted base has room in its leaf throughout.
+    let bases = [
+        ("copied", Cord::copy_from_slice(&data(8192)), false),
+        ("copied_with_snapshots", Cord::copy_from_slice(&data(8192)), true),
+        ("adopted", Cord::from(data(8192)), false),
+    ];
+    for (kind, mut base, keep) in bases {
+        let patch = data(800);
+        let mut snapshots = Vec::new();
+        for _ in 0..3 {
+            let snapshot = base.clone();
+            base.append(&patch[..192]);
+            if keep {
+                snapshots.push(snapshot);
+            }
+        }
+        for (name, sizes) in [("append_16B", &[16][..]), ("append_16B_then_800B", &[16, 800])] {
+            g.bench_function(format!("{name}_to_64_clones_of_{kind}_base"), |b| {
+                b.iter(|| {
+                    let mut clones = vec![base.clone(); 64];
+                    for clone in &mut clones {
+                        for &size in sizes {
+                            clone.append(&patch[..size]);
+                        }
+                    }
+                    clones
+                });
+            });
+        }
+    }
     // Repeated split / overwrite / join, hostile to btrees.
     g.bench_function("split_insert_join_x100_on_1MiB", |b| {
         let base = fragmented(1 << 20, 1024);
@@ -683,6 +766,7 @@ criterion_group!(
     bench_find,
     bench_flatten,
     bench_hash,
-    bench_diabolical
+    bench_diabolical,
+    bench_shared_records
 );
 criterion_main!(benches);

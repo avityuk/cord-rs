@@ -931,6 +931,11 @@ impl<'a> BtreeRef<'a> {
     }
 }
 
+/// The fewest flats that an append merges into one: with fewer, appends with a
+/// clone alive on each would merge on nearly every one, with more, short flats
+/// would stay behind in every leaf.
+const MIN_MERGED_FLATS: usize = 3;
+
 // --- Stack operations -------------------------------------------------------
 
 /// Builds a left-most or right-most "leg" from the root to the leaf level and
@@ -1859,6 +1864,176 @@ impl CordRepBtree {
         }
     }
 
+    /// Appends `data` (one flat's worth) to a tree whose last leaf `leaf` is full
+    /// and shared, or ends in a shared flat, by merging the last flats of `leaf`
+    /// into one first. Returns `None`, having done nothing, if they are not
+    /// small enough or the sharing pattern suggests repeated branching.
+    ///
+    /// Appends that find a clone alive start a new flat each time, with a growth
+    /// hint `extra` that [`add_data`](Self::add_data) reduced from `full_extra`;
+    /// this is what keeps such flats from piling up. Clones may be kept and hold
+    /// on to the old flats, so the merged flat may be additional memory. It must
+    /// therefore fit in what the reduced hint saves on the flat for `data`: then
+    /// this append allocates no more for flats than it would with `full_extra`.
+    /// This does not count on earlier savings, which several clones of one tree
+    /// could each spend again.
+    ///
+    /// This bounds only the append that merges. If the tree is appended to again,
+    /// it may need the room after all that paid for the merge. The old flats may
+    /// still be alive then, in another clone. So of several clones that each
+    /// merge and go on, each may take up to one merged flat more.
+    ///
+    /// # Safety
+    ///
+    /// `ops` must hold the stack built for `tree` down to its last leaf `leaf`
+    /// at `depth`; `tree` is consumed as by [`add_data`](Self::add_data) if the
+    /// result is `Some`. The last edge of `leaf` must be a flat.
+    #[inline(never)]
+    unsafe fn merge_tail<const IS_BACK: bool>(
+        ops: &mut StackOperations<IS_BACK>,
+        tree: *mut CordRepBtree,
+        depth: usize,
+        leaf: *mut CordRepBtree,
+        data: &[u8],
+        extra: usize,
+        full_extra: usize,
+    ) -> Option<*mut CordRepBtree> {
+        debug_assert!(extra <= full_extra);
+        unsafe {
+            if data.len() > flat::MAX_FLAT_LENGTH {
+                return None;
+            }
+            // What `flat::new` allocates.
+            let size_for = |length: usize| {
+                let size = length.min(flat::MAX_FLAT_LENGTH) + flat::FLAT_OVERHEAD;
+                flat::round_up_for_tag(size.max(flat::MIN_FLAT_SIZE))
+            };
+            let saved = size_for(data.len().saturating_add(full_extra)) - size_for(data.len() + extra);
+            let end = leaf.end();
+            let mut first = end;
+            let mut length = 0;
+            let mut sum = 0; // bytes in the edges from `index`
+            for index in (leaf.begin()..end).rev() {
+                let edge = leaf.edge(index);
+                if edge.tag() < FLAT {
+                    break;
+                }
+                sum += edge.length();
+                if sum > flat::MAX_FLAT_LENGTH || size_for(sum) > saved {
+                    break;
+                }
+                if end - index >= MIN_MERGED_FLATS {
+                    first = index;
+                    length = sum;
+                }
+            }
+            if first == end {
+                return None;
+            }
+            // A sibling that merged this suffix can still share everything
+            // before it. Check both the preceding edge in this leaf and the
+            // leaf's left sibling when available. A reused block or an old
+            // shared prefix alone can otherwise look like another branch.
+            let has_prefix = first > leaf.begin();
+            let mut shared_prefix = has_prefix && !leaf.edge(first - 1).ref_is_one();
+            if depth > 0 && (!has_prefix || shared_prefix) {
+                // The append path follows the last child of this parent.
+                let parent = ops.stack[depth - 1].as_ptr();
+                if parent.size() > 1 {
+                    shared_prefix = !parent.edge(parent.end() - 2).ref_is_one();
+                }
+            }
+            // Successive snapshots often share the first flat too. These
+            // counts only guide the decision to skip a merge.
+            if shared_prefix && leaf.edge(first).ref_is_one() {
+                return None;
+            }
+            let new = flat::new(length);
+            let mut dst = flat::data(new);
+            for index in first..end {
+                let edge = leaf.edge(index);
+                core::ptr::copy_nonoverlapping(flat::data(edge), dst, edge.length());
+                dst = dst.add(edge.length());
+            }
+            new.set_length(length);
+            // The length of the leaf does not change.
+            let result = if ops.owned(depth) {
+                let old = (*leaf).edges;
+                leaf.set_edge_ptr(first, new);
+                leaf.set_end(first + 1);
+                for &edge in &old[first..end] {
+                    unref(edge);
+                }
+                OpResult { tree: leaf, action: Action::InPlace }
+            } else {
+                let copy = Self::copy_raw(leaf, leaf.length());
+                copy.set_edge_ptr(first, new);
+                copy.set_end(first + 1);
+                for index in copy.begin()..first {
+                    ref_rep(copy.edge(index));
+                }
+                OpResult { tree: copy, action: Action::Copied }
+            };
+            // There is room after `first` now for the one flat that `data` needs.
+            Self::fill_one_flat::<BACK>(result.tree, first + 1, data, extra);
+            result.tree.set_end(first + 2);
+            result.tree.add_length(data.len());
+            Some(ops.unwind::<false>(tree, depth, data.len(), result))
+        }
+    }
+
+    /// Appends `data` to a tree whose last flat is private, but shorter than a
+    /// tenth of what precedes it: an append that found a clone alive created it
+    /// without spare capacity. Returns `None`, having done nothing, if the flat
+    /// is not that short after all.
+    ///
+    /// Replaces it with a flat of twice the length, but no longer than the tenth
+    /// that it would have had from the start without the clone, and fills that.
+    /// So it leaves no more room unused than that flat would.
+    ///
+    /// # Safety
+    ///
+    /// `ops` must hold the stack built for `tree` down to its last leaf `leaf`
+    /// at `depth`, all of it privately owned, as is the last edge of `leaf`;
+    /// `tree` is consumed as by [`add_data`](Self::add_data) if the result is
+    /// `Some`.
+    #[inline(never)]
+    unsafe fn grow_tail<const IS_BACK: bool>(
+        ops: &mut StackOperations<IS_BACK>,
+        tree: *mut CordRepBtree,
+        depth: usize,
+        leaf: *mut CordRepBtree,
+        data: &[u8],
+        extra: usize,
+    ) -> Option<*mut CordRepBtree> {
+        unsafe {
+            let last = leaf.edge_at::<BACK>();
+            if last.tag() < FLAT {
+                return None;
+            }
+            let length = last.length();
+            let limit = ((tree.length() - length) / 10).min(flat::MAX_FLAT_LENGTH);
+            if flat::capacity(last) >= limit {
+                return None;
+            }
+            let total = (length + data.len()).min(limit);
+            let new = flat::new((2 * length).clamp(total, limit));
+            let added = data.len().min(flat::capacity(new) - length);
+            let dst = flat::data(new);
+            core::ptr::copy_nonoverlapping(flat::data(last), dst, length);
+            core::ptr::copy_nonoverlapping(data.as_ptr(), dst.add(length), added);
+            new.set_length(length + added);
+            let result = Self::set_edge::<BACK>(leaf, true, new, added);
+            let tree = ops.unwind::<false>(tree, depth, added, result);
+            // What does not fit goes into new flats as usual.
+            Some(if added == data.len() {
+                tree
+            } else {
+                Self::add_data::<IS_BACK>(tree, &data[added..], extra)
+            })
+        }
+    }
+
     /// Adds `data` to `tree`, appending/prepending into spare leaf capacity
     /// where possible and creating new leaves for the rest.
     ///
@@ -1880,6 +2055,32 @@ impl CordRepBtree {
             let mut depth = tree.height();
             let mut ops = StackOperations::<IS_BACK>::new();
             let leaf = ops.build_stack(tree, depth);
+
+            let mut extra = extra;
+            if IS_BACK {
+                let last = leaf.edge_at::<BACK>();
+                if !ops.owned(depth) || !last.ref_is_one() {
+                    if last.tag() >= FLAT {
+                        // While a clone shares the last flat, nobody can fill it up,
+                        // and nobody will fill the new one either if the next append
+                        // finds a clone again (GitHub issue #80). So give the new
+                        // flat only as much room as the last one used; `grow_tail`
+                        // makes up for it if more is needed.
+                        let full_extra = extra;
+                        extra = extra.min(last.length().saturating_sub(data.len()));
+                        if leaf.size() == leaf.capacity()
+                            && let Some(tree) =
+                                Self::merge_tail(&mut ops, tree, depth, leaf, data, extra, full_extra)
+                        {
+                            return tree;
+                        }
+                    }
+                } else if last.length() < tree.length().div_ceil(11)
+                    && let Some(tree) = Self::grow_tail(&mut ops, tree, depth, leaf, data, extra)
+                {
+                    return tree;
+                }
+            }
 
             // If there is capacity in the last leaf, append as much as possible
             // into it.

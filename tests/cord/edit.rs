@@ -932,3 +932,156 @@ fn take_append_buffer_keeps_a_shared_left_subtree_alive() {
     expected.push(b'!');
     common::check(&c1, &expected);
 }
+
+#[test]
+fn appends_while_clones_are_alive_change_no_clone() {
+    // With every clone kept, and with each dropped before the next is made.
+    let writes = if cfg!(miri) { 24 } else { 1000 };
+    for keep in [false, true] {
+        for size in [16, 100, 500, 2000] {
+            for period in [1, 4] {
+                // Long enough for appends to leave spare capacity.
+                let mut expected = vec![b'a'; 20_000];
+                let mut cord = Cord::from(&expected[..]);
+                let mut clones: Vec<(Cord, usize)> = Vec::new();
+                for i in 0..writes {
+                    if i % period == 0 {
+                        if !keep {
+                            clones.clear();
+                        }
+                        clones.push((cord.clone(), expected.len()));
+                    }
+                    let data = vec![u8::try_from(i % 251).unwrap(); size];
+                    cord.append(&data[..]);
+                    expected.extend_from_slice(&data);
+                }
+                common::assert_valid(&cord);
+                assert_eq!(cord.to_vec(), expected);
+                for (clone, length) in clones.iter().rev().step_by(if cfg!(miri) { 4 } else { 25 }) {
+                    assert_eq!(
+                        clone.to_vec(),
+                        expected[..*length],
+                        "{size}-byte appends, clone of {length} bytes"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn appends_to_several_clones_change_no_other() {
+    let mut expected = vec![b'a'; 20_000];
+    let mut base = Cord::from(&expected[..]);
+    // Short flats at the end, which each clone may merge for itself.
+    for size in [16, 100, 40, 300, 16, 100, 40] {
+        let _clone = base.clone();
+        base.append(&vec![b'b'; size][..]);
+        expected.extend(vec![b'b'; size]);
+    }
+    let mut clones: Vec<Cord> = (0..5).map(|_| base.clone()).collect();
+    for round in 0..4 {
+        for (data, clone) in (b'0'..).zip(&mut clones) {
+            clone.append(&[data + round; 16][..]);
+        }
+    }
+    assert_eq!(base.to_vec(), expected);
+    for (data, clone) in (b'0'..).zip(&clones) {
+        common::assert_valid(clone);
+        let appended: Vec<u8> = (0..4).flat_map(|round| [data + round; 16]).collect();
+        assert_eq!(clone.to_vec(), [&expected[..], &appended].concat());
+    }
+}
+
+#[test]
+fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
+    // Such a buffer may have room for more than appends put into one flat.
+    for length in [1000, 2000, 5000] {
+        let mut cord = Cord::from(vec![b'a'; 24_000]);
+        let mut buffer = CordBuffer::with_capacity_and_block_size(20_000, 32 << 10);
+        assert!(buffer.capacity() > 8192);
+        buffer.put_slice(&vec![b'b'; length]);
+        cord.append(buffer);
+        let clone = cord.clone();
+        cord.append(&[b'c'; 3000][..]);
+        let expected = [vec![b'a'; 24_000], vec![b'b'; length], vec![b'c'; 3000]].concat();
+        assert_eq!(cord.to_vec(), expected);
+        assert_eq!(clone.to_vec(), expected[..24_000 + length]);
+    }
+}
+
+#[test]
+fn branching_appends_preserve_the_base_and_siblings() {
+    // Exercise both a suffix within one leaf and a whole leaf of short flats.
+    for (prefix, writes) in [(8192, 3), (20 * 1024, 6), (57 * 1024, 3)] {
+        let mut expected = vec![b'a'; prefix];
+        let mut base = Cord::copy_from_slice(&expected);
+        for _ in 0..writes {
+            let _snapshot = base.clone();
+            base.append(&[b'b'; 192][..]);
+            expected.extend_from_slice(&[b'b'; 192]);
+        }
+        let branch = |mut message: Cord, byte| {
+            message.append(&[byte; 16][..]);
+            message.append(&[b'd'; 800][..]);
+            message
+        };
+
+        for batch in [false, true] {
+            let sibling = batch.then(|| base.clone());
+            let first = branch(base.clone(), b'1');
+            let second = branch(sibling.unwrap_or_else(|| base.clone()), b'2');
+            for (message, byte) in [(&first, b'1'), (&second, b'2')] {
+                common::assert_valid(message);
+                let mut bytes = expected.clone();
+                bytes.extend_from_slice(&[byte; 16]);
+                bytes.extend_from_slice(&[b'd'; 800]);
+                assert_eq!(message.to_vec(), bytes);
+            }
+            common::assert_valid(&base);
+            assert_eq!(base.to_vec(), expected);
+        }
+    }
+}
+
+#[test]
+fn successive_snapshots_keep_their_original_prefixes() {
+    let mut expected = vec![b'a'; 8192];
+    let mut stream = Cord::copy_from_slice(&expected);
+    let mut snapshots = Vec::new();
+    for byte in b'b'..=b'd' {
+        snapshots.push((stream.clone(), expected.len()));
+        stream.append(&[byte; 192][..]);
+        expected.extend_from_slice(&[byte; 192]);
+    }
+    snapshots.push((stream.clone(), expected.len()));
+    stream.append(&[b'e'; 16][..]);
+    expected.extend_from_slice(&[b'e'; 16]);
+    common::assert_valid(&stream);
+    assert_eq!(stream.to_vec(), expected);
+    for (snapshot, len) in snapshots {
+        common::assert_valid(&snapshot);
+        assert_eq!(snapshot.to_vec(), expected[..len]);
+    }
+}
+
+#[test]
+fn a_stream_can_append_shared_blocks_and_short_writes_while_the_base_lives() {
+    let mut expected = vec![b'a'; 32 * 1024];
+    let base = Cord::copy_from_slice(&expected);
+    let mut stream = base.clone();
+    let block = Cord::copy_from_slice(&[b'b'; 4000]);
+    for record in 0..4 {
+        stream.append(block.clone());
+        expected.extend_from_slice(&[b'b'; 4000]);
+        for _ in 0..12 {
+            let _snapshot = stream.clone();
+            stream.append(&[record; 16][..]);
+            expected.extend_from_slice(&[record; 16]);
+        }
+    }
+    common::assert_valid(&stream);
+    assert_eq!(stream.to_vec(), expected);
+    assert_eq!(base.to_vec(), expected[..32 * 1024]);
+    assert_eq!(block.to_vec(), [b'b'; 4000]);
+}
