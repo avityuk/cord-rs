@@ -1930,22 +1930,22 @@ impl CordRepBtree {
             if first == end {
                 return None;
             }
-            // A sibling that merged this suffix can still share the edge
-            // just before it. Distant edges can stay shared long after an
-            // append stream has moved on to its own leaves.
-            let before = if first > leaf.begin() {
-                Some(leaf.edge(first - 1))
-            } else if depth > 0 {
-                // The whole leaf would merge. The append path follows the
-                // last child, so its left sibling precedes the suffix.
+            // A sibling that merged this suffix can still share everything
+            // before it. Check both the preceding edge in this leaf and the
+            // leaf's left sibling when available. A reused block or an old
+            // shared prefix alone can otherwise look like another branch.
+            let has_prefix = first > leaf.begin();
+            let mut shared_prefix = has_prefix && !leaf.edge(first - 1).ref_is_one();
+            if depth > 0 && (!has_prefix || shared_prefix) {
+                // The append path follows the last child of this parent.
                 let parent = ops.stack[depth - 1].as_ptr();
-                (parent.size() > 1).then(|| parent.edge(parent.end() - 2))
-            } else {
-                None
-            };
-            // Successive snapshots often share the first flat too. The
-            // counts are only hints for deciding whether to skip this merge.
-            if leaf.edge(first).ref_is_one() && before.is_some_and(|edge| !edge.ref_is_one()) {
+                if parent.size() > 1 {
+                    shared_prefix = !parent.edge(parent.end() - 2).ref_is_one();
+                }
+            }
+            // Successive snapshots often share the first flat too. These
+            // counts only guide the decision to skip a merge.
+            if shared_prefix && leaf.edge(first).ref_is_one() {
                 return None;
             }
             let new = flat::new(length);

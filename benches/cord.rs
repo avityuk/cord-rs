@@ -531,6 +531,30 @@ fn bench_hash(c: &mut Criterion) {
     g.finish();
 }
 
+// Each record reuses one block and adds a sequence of short writes.
+// A snapshot lives for each write while the block stays shared throughout.
+fn bench_shared_records(c: &mut Criterion) {
+    let mut g = c.benchmark_group("shared_records");
+    g.sample_size(20);
+    for (size, writes) in [(1460, 4), (4000, 6), (4000, 8), (4000, 11), (4000, 12), (4000, 16)] {
+        let block = Cord::copy_from_slice(&data(size));
+        g.bench_function(format!("{size}B_then_{writes}x16B_x2000"), |b| {
+            b.iter(|| {
+                let mut stream = Cord::new();
+                for _ in 0..2000 {
+                    stream.append(block.clone());
+                    for _ in 0..writes {
+                        let _snapshot = stream.clone();
+                        stream.append(&[1u8; 16][..]);
+                    }
+                }
+                stream
+            });
+        });
+    }
+    g.finish();
+}
+
 fn bench_diabolical(c: &mut Criterion) {
     let mut g = c.benchmark_group("diabolical");
     g.sample_size(20);
@@ -696,6 +720,7 @@ criterion_group!(
     bench_find,
     bench_flatten,
     bench_hash,
-    bench_diabolical
+    bench_diabolical,
+    bench_shared_records
 );
 criterion_main!(benches);

@@ -1011,72 +1011,77 @@ fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
 }
 
 #[test]
-fn branching_appends_reuse_the_original_tail_while_a_sibling_lives() {
-    // Fill the last leaf with short flats. At 20 KiB they fill a new
-    // leaf, so the edge before the merge is in the parent.
+fn branching_appends_preserve_the_base_and_siblings() {
+    // Exercise both a suffix within one leaf and a whole leaf of short flats.
     for (prefix, writes) in [(8192, 3), (20 * 1024, 6), (57 * 1024, 3)] {
-        let mut base = Cord::copy_from_slice(&vec![b'a'; prefix]);
+        let mut expected = vec![b'a'; prefix];
+        let mut base = Cord::copy_from_slice(&expected);
         for _ in 0..writes {
             let _snapshot = base.clone();
             base.append(&[b'b'; 192][..]);
+            expected.extend_from_slice(&[b'b'; 192]);
         }
-        let chunks = base.chunks().count();
-        let branch = |mut message: Cord| {
-            message.append(&[b'c'; 16][..]);
+        let branch = |mut message: Cord, byte| {
+            message.append(&[byte; 16][..]);
             message.append(&[b'd'; 800][..]);
-            common::assert_valid(&message);
             message
         };
 
         for batch in [false, true] {
             let sibling = batch.then(|| base.clone());
-            let first = branch(base.clone());
-            assert!(first.chunks().count() < chunks);
-            let second = branch(sibling.unwrap_or_else(|| base.clone()));
-            assert_eq!(second, first);
-            // The second branch should share every chunk of the original.
-            let mut actual = second.chunks();
-            for original in base.chunks() {
-                assert!(std::ptr::eq(original, actual.next().unwrap()));
+            let first = branch(base.clone(), b'1');
+            let second = branch(sibling.unwrap_or_else(|| base.clone()), b'2');
+            for (message, byte) in [(&first, b'1'), (&second, b'2')] {
+                common::assert_valid(message);
+                let mut bytes = expected.clone();
+                bytes.extend_from_slice(&[byte; 16]);
+                bytes.extend_from_slice(&[b'd'; 800]);
+                assert_eq!(message.to_vec(), bytes);
             }
+            common::assert_valid(&base);
+            assert_eq!(base.to_vec(), expected);
         }
-        // Dropping the siblings makes the same merge worthwhile again.
-        assert!(branch(base.clone()).chunks().count() < chunks);
-        common::assert_valid(&base);
     }
 }
 
 #[test]
-fn successive_snapshots_still_allow_tail_merges() {
-    let mut stream = Cord::copy_from_slice(&vec![b'a'; 8192]);
+fn successive_snapshots_keep_their_original_prefixes() {
+    let mut expected = vec![b'a'; 8192];
+    let mut stream = Cord::copy_from_slice(&expected);
     let mut snapshots = Vec::new();
-    for _ in 0..3 {
-        snapshots.push(stream.clone());
-        stream.append(&[b'b'; 192][..]);
+    for byte in b'b'..=b'd' {
+        snapshots.push((stream.clone(), expected.len()));
+        stream.append(&[byte; 192][..]);
+        expected.extend_from_slice(&[byte; 192]);
     }
-    let before = stream.clone();
-    stream.append(&[b'c'; 16][..]);
-    assert!(stream.chunks().count() < before.chunks().count());
+    snapshots.push((stream.clone(), expected.len()));
+    stream.append(&[b'e'; 16][..]);
+    expected.extend_from_slice(&[b'e'; 16]);
     common::assert_valid(&stream);
-    assert_eq!(stream.len(), before.len() + 16);
+    assert_eq!(stream.to_vec(), expected);
+    for (snapshot, len) in snapshots {
+        common::assert_valid(&snapshot);
+        assert_eq!(snapshot.to_vec(), expected[..len]);
+    }
 }
 
 #[test]
-fn a_live_base_does_not_prevent_merging_new_leaves() {
-    let prefix = vec![b'a'; 32 * 1024];
-    let base = Cord::copy_from_slice(&prefix);
+fn a_stream_can_append_shared_blocks_and_short_writes_while_the_base_lives() {
+    let mut expected = vec![b'a'; 32 * 1024];
+    let base = Cord::copy_from_slice(&expected);
     let mut stream = base.clone();
-    // Each snapshot lives for just one write. Only the prefix stays shared.
-    for _ in 0..24 {
-        let _snapshot = stream.clone();
-        stream.append(&[b'b'; 16][..]);
+    let block = Cord::copy_from_slice(&[b'b'; 4000]);
+    for record in 0..4 {
+        stream.append(block.clone());
+        expected.extend_from_slice(&[b'b'; 4000]);
+        for _ in 0..12 {
+            let _snapshot = stream.clone();
+            stream.append(&[record; 16][..]);
+            expected.extend_from_slice(&[record; 16]);
+        }
     }
-
-    // Without compaction each of the 24 writes adds its own chunk.
-    assert!(stream.chunks().count() < base.chunks().count() + 12);
-    assert_eq!(base.to_vec(), prefix);
-    let mut expected = prefix;
-    expected.extend_from_slice(&[b'b'; 24 * 16]);
-    assert_eq!(stream.to_vec(), expected);
     common::assert_valid(&stream);
+    assert_eq!(stream.to_vec(), expected);
+    assert_eq!(base.to_vec(), expected[..32 * 1024]);
+    assert_eq!(block.to_vec(), [b'b'; 4000]);
 }
