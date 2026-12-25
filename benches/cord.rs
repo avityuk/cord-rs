@@ -560,6 +560,18 @@ fn bench_diabolical(c: &mut Criterion) {
             (cord, queue)
         });
     });
+    // The original stays alive while its clone grows a private tail.
+    g.bench_function("append_16B_x65536_to_clone_of_live_32MiB_base", |b| {
+        let base = Cord::copy_from_slice(&data(32 << 20));
+        b.iter(|| {
+            let mut stream = base.clone();
+            for _ in 0..65536 {
+                let _snapshot = stream.clone();
+                stream.append(&[1u8; 16][..]);
+            }
+            stream
+        });
+    });
     // The copied base fills a leaf. Its first branch can merge the suffix,
     // and later branches can reuse it unless older snapshots mask the pattern.
     // The adopted base has room in its leaf throughout.

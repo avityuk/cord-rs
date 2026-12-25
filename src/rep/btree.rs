@@ -1930,13 +1930,22 @@ impl CordRepBtree {
             if first == end {
                 return None;
             }
-            // After one clone merges, its new root can share the first child
-            // with the original while only the original leaf still points to
-            // the penultimate flat. Avoid copying the same suffix again.
-            // Successive snapshots of a growing stream usually share that
-            // flat too. These counts only guide the decision to skip a merge.
-            const { assert!(MIN_MERGED_FLATS >= 2) }
-            if tree.size() > 1 && !tree.edge_at::<FRONT>().ref_is_one() && leaf.edge(end - 2).ref_is_one() {
+            // A sibling that merged this suffix can still share the edge
+            // just before it. Distant edges can stay shared long after an
+            // append stream has moved on to its own leaves.
+            let before = if first > leaf.begin() {
+                Some(leaf.edge(first - 1))
+            } else if depth > 0 {
+                // The whole leaf would merge. The append path follows the
+                // last child, so its left sibling precedes the suffix.
+                let parent = ops.stack[depth - 1].as_ptr();
+                (parent.size() > 1).then(|| parent.edge(parent.end() - 2))
+            } else {
+                None
+            };
+            // Successive snapshots often share the first flat too. The
+            // counts are only hints for deciding whether to skip this merge.
+            if leaf.edge(first).ref_is_one() && before.is_some_and(|edge| !edge.ref_is_one()) {
                 return None;
             }
             let new = flat::new(length);

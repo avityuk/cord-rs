@@ -1012,11 +1012,11 @@ fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
 
 #[test]
 fn branching_appends_reuse_the_original_tail_while_a_sibling_lives() {
-    // The copied prefix leaves three slots in the final leaf, both for a
-    // single leaf and for a taller tree. Fill those slots with small flats.
-    for prefix in [8192, 57 * 1024] {
+    // Fill the last leaf with short flats. At 20 KiB they fill a new
+    // leaf, so the edge before the merge is in the parent.
+    for (prefix, writes) in [(8192, 3), (20 * 1024, 6), (57 * 1024, 3)] {
         let mut base = Cord::copy_from_slice(&vec![b'a'; prefix]);
-        for _ in 0..3 {
+        for _ in 0..writes {
             let _snapshot = base.clone();
             base.append(&[b'b'; 192][..]);
         }
@@ -1059,4 +1059,24 @@ fn successive_snapshots_still_allow_tail_merges() {
     assert!(stream.chunks().count() < before.chunks().count());
     common::assert_valid(&stream);
     assert_eq!(stream.len(), before.len() + 16);
+}
+
+#[test]
+fn a_live_base_does_not_prevent_merging_new_leaves() {
+    let prefix = vec![b'a'; 32 * 1024];
+    let base = Cord::copy_from_slice(&prefix);
+    let mut stream = base.clone();
+    // Each snapshot lives for just one write. Only the prefix stays shared.
+    for _ in 0..24 {
+        let _snapshot = stream.clone();
+        stream.append(&[b'b'; 16][..]);
+    }
+
+    // Without compaction each of the 24 writes adds its own chunk.
+    assert!(stream.chunks().count() < base.chunks().count() + 12);
+    assert_eq!(base.to_vec(), prefix);
+    let mut expected = prefix;
+    expected.extend_from_slice(&[b'b'; 24 * 16]);
+    assert_eq!(stream.to_vec(), expected);
+    common::assert_valid(&stream);
 }
