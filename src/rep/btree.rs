@@ -1859,21 +1859,51 @@ impl CordRepBtree {
         }
     }
 
-    /// Appends `data` to a tree whose last flat is private, but shorter than a
-    /// tenth of what precedes it: an append that found a clone alive created it
-    /// without spare capacity. Returns `None`, having done nothing, if the flat
-    /// is not that short after all.
+    /// The edge before the subtree that ends in the last edge of the tree: the
+    /// edge before the last one in `leaf`, or else in the first node above it
+    /// that has one. `None` if the tree has only one data edge.
     ///
-    /// Replaces it with a flat of twice the length, but no longer than the tenth
-    /// that it would have had from the start without the clone, and fills that.
-    /// So it leaves no more room unused than that flat would.
+    /// # Safety
+    ///
+    /// `ops` must hold the stack built for a tree down to its last leaf `leaf`
+    /// at `depth`. The result is borrowed from that tree.
+    unsafe fn before_last<const IS_BACK: bool>(
+        ops: &StackOperations<IS_BACK>,
+        mut depth: usize,
+        leaf: *mut CordRepBtree,
+    ) -> Option<*mut CordRep> {
+        unsafe {
+            let mut node = leaf;
+            while node.size() == 1 {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+                node = ops.stack[depth].as_ptr();
+            }
+            Some(node.edge(node.end() - 2))
+        }
+    }
+
+    /// Appends `data` to a tree whose last flat is private, full and marked as
+    /// compact: an append that found a clone alive created it with less room
+    /// than a tenth of the cord. Returns `None`, having done nothing, if what
+    /// precedes the flat is not long enough to give it more.
+    ///
+    /// Replaces the flat with one of twice the length, but no longer than the
+    /// tenth that it would have had from the start without the clone, and
+    /// fills that. So it leaves no more room unused than that flat would.
+    ///
+    /// The mark is needed because a flat can also be that short without any
+    /// clone: as the last piece of a write that took more than one flat, or
+    /// from a small [`CordBuffer`](crate::CordBuffer). Those stay as they are.
     ///
     /// # Safety
     ///
     /// `ops` must hold the stack built for `tree` down to its last leaf `leaf`
-    /// at `depth`, all of it privately owned, as is the last edge of `leaf`;
-    /// `tree` is consumed as by [`add_data`](Self::add_data) if the result is
-    /// `Some`.
+    /// at `depth`, all of it privately owned, as is the last edge of `leaf`,
+    /// which must be a flat. `tree` is consumed as by
+    /// [`add_data`](Self::add_data) if the result is `Some`.
     #[inline(never)]
     unsafe fn grow_tail<const IS_BACK: bool>(
         ops: &mut StackOperations<IS_BACK>,
@@ -1885,9 +1915,6 @@ impl CordRepBtree {
     ) -> Option<*mut CordRepBtree> {
         unsafe {
             let last = leaf.edge_at::<BACK>();
-            if last.tag() < FLAT {
-                return None;
-            }
             let length = last.length();
             let limit = ((tree.length() - length) / 10).min(flat::MAX_FLAT_LENGTH);
             if flat::capacity(last) >= limit {
@@ -1900,19 +1927,25 @@ impl CordRepBtree {
             core::ptr::copy_nonoverlapping(flat::data(last), dst, length);
             core::ptr::copy_nonoverlapping(data.as_ptr(), dst.add(length), added);
             new.set_length(length + added);
+            if flat::capacity(new) < limit {
+                (*new).refcount.set_compact();
+            }
             let result = Self::set_edge::<BACK>(leaf, true, new, added);
             let tree = ops.unwind::<false>(tree, depth, added, result);
             // What does not fit goes into new flats as usual.
             Some(if added == data.len() {
                 tree
             } else {
-                Self::add_data::<IS_BACK>(tree, &data[added..], extra)
+                Self::add_data::<IS_BACK>(tree, &data[added..], extra, true)
             })
         }
     }
 
     /// Adds `data` to `tree`, appending/prepending into spare leaf capacity
     /// where possible and creating new leaves for the rest.
+    ///
+    /// `compact` says that `extra` is less than it would be without a clone, so
+    /// that the last new flat is marked for [`grow_tail`](Self::grow_tail).
     ///
     /// # Safety
     ///
@@ -1923,6 +1956,7 @@ impl CordRepBtree {
         mut tree: *mut CordRepBtree,
         mut data: &[u8],
         extra: usize,
+        mut compact: bool,
     ) -> *mut CordRepBtree {
         unsafe {
             if data.is_empty() {
@@ -1937,15 +1971,26 @@ impl CordRepBtree {
             if IS_BACK {
                 let last = leaf.edge_at::<BACK>();
                 if !ops.owned(depth) || !last.ref_is_one() {
-                    if last.tag() >= FLAT {
-                        // While a clone shares the last flat, nobody can fill it up,
-                        // and nobody will fill the new one either if the next append
-                        // finds a clone again (GitHub issue #80). So give the new
-                        // flat only as much room as the last one used; `grow_tail`
-                        // makes up for it if more is needed.
-                        extra = extra.min(last.length().saturating_sub(data.len()));
-                    }
-                } else if last.length() < tree.length().div_ceil(11)
+                    let full = extra;
+                    // While a clone shares the last edge, nobody can fill it up,
+                    // and nobody will fill the new flat either if the next append
+                    // finds a clone again (GitHub issue #80). So give the new
+                    // flat only as much room as the last edge used; `grow_tail`
+                    // makes up for it if more is needed.
+                    //
+                    // A last edge that is shared by itself, after one that is
+                    // not, is a block that was appended as a cord. Its length
+                    // says nothing about the appends to this tree, so the room
+                    // is as much as `data` uses. (If what precedes it is shared
+                    // too, another clone of this tree has appended meanwhile,
+                    // and this one may well go on by itself.)
+                    let block = !ops.owned(depth)
+                        && !last.ref_is_one()
+                        && Self::before_last(&ops, depth, leaf).is_some_and(|before| before.ref_is_one());
+                    extra =
+                        extra.min(if block { data.len() } else { last.length().saturating_sub(data.len()) });
+                    compact = extra < full;
+                } else if (*last).refcount.is_compact()
                     && let Some(tree) = Self::grow_tail(&mut ops, tree, depth, leaf, data, extra)
                 {
                     return tree;
@@ -1958,6 +2003,9 @@ impl CordRepBtree {
                 let result = Self::to_op_result(leaf, ops.owned(depth));
                 data = Self::add_data_to_leaf::<IS_BACK>(result.tree, data, extra);
                 if data.is_empty() {
+                    if compact {
+                        (*result.tree.edge_at::<IS_BACK>()).refcount.set_compact();
+                    }
                     result.tree.add_length(original_data_size);
                     return ops.unwind::<false>(tree, depth, original_data_size, result);
                 }
@@ -1978,6 +2026,9 @@ impl CordRepBtree {
                     OpResult { tree: Self::new_leaf::<IS_BACK>(data, extra), action: Action::Popped };
                 let added = result.tree.length();
                 if added == data.len() {
+                    if compact {
+                        (*result.tree.edge_at::<IS_BACK>()).refcount.set_compact();
+                    }
                     return ops.unwind::<false>(tree, depth, added, result);
                 }
                 data = consume::<IS_BACK>(data, added);
@@ -2110,7 +2161,7 @@ impl CordRepBtree {
         data: &[u8],
         extra: usize,
     ) -> *mut CordRepBtree {
-        unsafe { Self::add_data::<BACK>(tree, data, extra) }
+        unsafe { Self::add_data::<BACK>(tree, data, extra, false) }
     }
 
     /// Prepends `data` to `tree`. See [`append_data`](Self::append_data).
@@ -2124,7 +2175,7 @@ impl CordRepBtree {
         data: &[u8],
         extra: usize,
     ) -> *mut CordRepBtree {
-        unsafe { Self::add_data::<FRONT>(tree, data, extra) }
+        unsafe { Self::add_data::<FRONT>(tree, data, extra, false) }
     }
 
     // --- Sub trees ----------------------------------------------------------

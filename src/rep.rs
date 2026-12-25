@@ -82,14 +82,17 @@ const _: () = assert!(FLAT == EXTERNAL + 1, "EXTERNAL and FLAT not consecutive")
 
 // --- Refcount --------------------------------------------------------------
 
-const NUM_FLAGS: i32 = 1;
+const NUM_FLAGS: i32 = 2;
 const IMMORTAL_FLAG: i32 = 0x1;
+/// Marks a flat that an append gave less room because a clone was alive, see
+/// `CordRepBtree::grow_tail`. Says nothing about ownership.
+const COMPACT_FLAG: i32 = 0x2;
 const REF_INCREMENT: i32 = 1 << NUM_FLAGS;
 
-/// Compact atomic reference count with an "immortal" flag in the low bit.
+/// Compact atomic reference count with two flags in the low bits.
 ///
-/// The count is stored shifted left by one; bit zero marks reps that must
-/// never be destroyed.
+/// The count is stored shifted left by two. Bit zero marks reps that must
+/// never be destroyed ("immortal"), bit one marks compact flats.
 #[repr(transparent)]
 pub(crate) struct Refcount(AtomicI32);
 
@@ -119,7 +122,8 @@ impl Refcount {
     pub(crate) fn decrement(&self) -> bool {
         let refcount = self.0.load(Ordering::Acquire);
         debug_assert!(refcount > 0 || refcount & IMMORTAL_FLAG != 0);
-        refcount != REF_INCREMENT && self.0.fetch_sub(REF_INCREMENT, Ordering::AcqRel) != REF_INCREMENT
+        refcount & !COMPACT_FLAG != REF_INCREMENT
+            && self.0.fetch_sub(REF_INCREMENT, Ordering::AcqRel) & !COMPACT_FLAG != REF_INCREMENT
     }
 
     /// Same as [`decrement`](Self::decrement) but expects the count to be
@@ -128,7 +132,7 @@ impl Refcount {
     pub(crate) fn decrement_expect_high_refcount(&self) -> bool {
         let refcount = self.0.fetch_sub(REF_INCREMENT, Ordering::AcqRel);
         debug_assert!(refcount > 0 || refcount & IMMORTAL_FLAG != 0);
-        refcount != REF_INCREMENT
+        refcount & !COMPACT_FLAG != REF_INCREMENT
     }
 
     /// Returns the current reference count (acquire semantics).
@@ -142,7 +146,19 @@ impl Refcount {
     /// act on that knowledge. Always `false` for immortal reps.
     #[inline]
     pub(crate) fn is_one(&self) -> bool {
-        self.0.load(Ordering::Acquire) == REF_INCREMENT
+        self.0.load(Ordering::Acquire) & !COMPACT_FLAG == REF_INCREMENT
+    }
+
+    /// Sets the compact flag of a rep that only the caller refers to.
+    #[inline]
+    pub(crate) fn set_compact(&mut self) {
+        *self.0.get_mut() |= COMPACT_FLAG;
+    }
+
+    /// Returns `true` if the compact flag is set.
+    #[inline]
+    pub(crate) fn is_compact(&self) -> bool {
+        self.0.load(Ordering::Relaxed) & COMPACT_FLAG != 0
     }
 
     /// Returns `true` if the immortal flag is set.
@@ -1327,6 +1343,26 @@ mod tests {
         assert_eq!(rc.get(), 2);
         assert!(rc.decrement());
         assert!(rc.is_one());
+        assert!(!rc.decrement());
+    }
+
+    #[test]
+    fn compact_flag_does_not_count_as_a_reference() {
+        let mut rc = Refcount::new();
+        assert!(!rc.is_compact());
+        rc.set_compact();
+        assert!(rc.is_compact());
+        assert!(rc.is_one());
+        assert_eq!(rc.get(), 1);
+        rc.increment();
+        assert!(!rc.is_one());
+        assert_eq!(rc.get(), 2);
+        assert!(rc.decrement());
+        assert!(rc.is_one());
+        rc.increment();
+        assert!(rc.decrement_expect_high_refcount());
+        assert!(rc.is_compact());
+        assert!(!rc.is_immortal());
         assert!(!rc.decrement());
     }
 

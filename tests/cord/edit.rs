@@ -1009,3 +1009,97 @@ fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
         assert_eq!(clone.to_vec(), expected[..24_000 + length]);
     }
 }
+
+#[test]
+fn small_appends_after_a_shared_block_change_neither_block_nor_clone() {
+    let bytes = vec![b'b'; 4000];
+    for block in [Cord::copy_from_slice(&bytes), Cord::from(bytes.clone())] {
+        let mut expected = Vec::new();
+        let mut cord = Cord::new();
+        for record in 0..6 {
+            cord.append(block.clone());
+            expected.extend_from_slice(&bytes);
+            // The first write of some records finds no clone alive.
+            for write in record % 2..4 {
+                let clone = (write > 0).then(|| (cord.clone(), expected.len()));
+                cord.append(&[record; 16][..]);
+                expected.extend_from_slice(&[record; 16]);
+                if let Some((clone, length)) = clone {
+                    assert_eq!(clone.to_vec(), expected[..length]);
+                }
+            }
+        }
+        common::assert_valid(&cord);
+        assert_eq!(cord.to_vec(), expected);
+        assert_eq!(block.to_vec(), bytes);
+    }
+}
+
+#[test]
+fn appends_to_clones_of_adopted_buffers_change_no_other() {
+    let bytes = vec![b'a'; 8192];
+    let one = Cord::from(bytes.clone());
+    let mut two = Cord::from(bytes.clone());
+    two.append(Cord::from(bytes.clone()));
+    for base in [one, two] {
+        let expected = base.to_vec();
+        let mut clones = vec![base.clone(); 5];
+        for (index, clone) in (0u8..).zip(&mut clones) {
+            clone.append(&[index; 16][..]);
+            clone.append(&[index; 800][..]);
+        }
+        for (index, clone) in (0u8..).zip(&clones) {
+            common::assert_valid(clone);
+            assert_eq!(clone.to_vec(), [&expected[..], &[index; 816]].concat());
+        }
+        assert_eq!(base.to_vec(), expected);
+    }
+}
+
+#[test]
+fn long_and_short_appends_between_clones_keep_every_byte() {
+    // Short flats from appends with a clone alive end up at every position
+    // of a leaf, before and after writes of more than one flat.
+    for long in [4083, 4084, 5000, 9000] {
+        let mut expected = Vec::new();
+        let mut cord = Cord::new();
+        for round in 0u8..60 {
+            let clone = (round % 3 != 0).then(|| cord.clone());
+            let length = if round % 7 == 0 { long } else { 16 + usize::from(round) };
+            cord.append(&vec![round; length][..]);
+            if let Some(clone) = clone {
+                assert_eq!(clone.to_vec(), expected);
+            }
+            expected.extend_from_slice(&vec![round; length]);
+            common::assert_valid(&cord);
+        }
+        assert_eq!(cord.to_vec(), expected);
+    }
+}
+
+#[test]
+fn short_buffers_and_slices_between_clones_keep_every_byte() {
+    // Private flats that are short for different reasons: a buffer is, and so
+    // is what an append adds while a clone is alive.
+    for clone_every in [1, 3, 1000] {
+        let mut expected = Vec::new();
+        let mut cord = Cord::new();
+        for round in 0u8..40 {
+            let clone = ((usize::from(round) + 1) % clone_every == 0).then(|| cord.clone());
+            let bytes = vec![round; 300 + 50 * usize::from(round)];
+            if round % 2 == 0 {
+                let mut buffer = CordBuffer::with_capacity(bytes.len());
+                buffer.put_slice(&bytes);
+                cord.append(buffer);
+            } else {
+                cord.append(&bytes[..]);
+            }
+            if let Some(clone) = clone {
+                assert_eq!(clone.to_vec(), expected);
+            }
+            expected.extend_from_slice(&bytes);
+            common::assert_valid(&cord);
+        }
+        assert_eq!(cord.to_vec(), expected);
+    }
+}

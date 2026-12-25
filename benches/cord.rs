@@ -211,6 +211,25 @@ fn bench_convert(c: &mut Criterion) {
     g.finish();
 }
 
+fn bench_append_buffers(c: &mut Criterion) {
+    let mut g = c.benchmark_group("append");
+    g.throughput(Throughput::Bytes(256 << 10));
+    g.bench_function("cord_buffers_and_slices_to_256KiB", |b| {
+        let bytes = [b'x'; 2048];
+        b.iter(|| {
+            let mut cord = Cord::new();
+            for _ in 0..64 {
+                let mut buffer = CordBuffer::with_capacity(bytes.len());
+                buffer.put_slice(&bytes);
+                cord.append(buffer);
+                cord.append(&bytes[..]);
+            }
+            cord
+        });
+    });
+    g.finish();
+}
+
 fn bench_append(c: &mut Criterion) {
     let mut g = c.benchmark_group("append");
     for chunk in [1usize, 16, 100, 1000, 4096] {
@@ -233,6 +252,20 @@ fn bench_append(c: &mut Criterion) {
                     v.extend_from_slice(black_box(piece));
                 }
                 v
+            });
+        });
+    }
+    // Writes longer than one flat to cords that are not much longer.
+    for total in [60_000, 200_000] {
+        let bytes = data(total);
+        g.throughput(Throughput::Bytes(total as u64));
+        g.bench_function(format!("slices_to_{}kB/5000", total / 1000), |b| {
+            b.iter(|| {
+                let mut cord = Cord::new();
+                for piece in bytes.chunks(5000) {
+                    cord.append(black_box(piece));
+                }
+                cord
             });
         });
     }
@@ -580,6 +613,36 @@ fn bench_diabolical(c: &mut Criterion) {
             });
         });
     }
+    // The same for a buffer that the cord adopted, as one received from a socket.
+    g.bench_function("append_16B_then_800B_to_64_clones_of_adopted_8KiB", |b| {
+        let patch = data(800);
+        let base = Cord::from(data(8192));
+        b.iter(|| {
+            let mut clones = vec![base.clone(); 64];
+            for clone in &mut clones {
+                clone.append(&patch[..16]);
+                clone.append(&patch[..]);
+            }
+            clones
+        });
+    });
+    // Records that share one block, each followed by small writes.
+    for writes in [3, 20] {
+        g.bench_function(format!("shared_block_then_{writes}x16B_x2000"), |b| {
+            let block = Cord::copy_from_slice(&data(4000));
+            b.iter(|| {
+                let mut cord = Cord::new();
+                for _ in 0..2000 {
+                    cord.append(block.clone());
+                    for _ in 0..writes {
+                        let _clone = cord.clone();
+                        cord.append(&[1u8; 16][..]);
+                    }
+                }
+                cord
+            });
+        });
+    }
     // Repeated split / overwrite / join, hostile to btrees.
     g.bench_function("split_insert_join_x100_on_1MiB", |b| {
         let base = fragmented(1 << 20, 1024);
@@ -665,6 +728,7 @@ criterion_group!(
     bench_drop,
     bench_convert,
     bench_append,
+    bench_append_buffers,
     bench_prepend,
     bench_slice,
     bench_iterate,
