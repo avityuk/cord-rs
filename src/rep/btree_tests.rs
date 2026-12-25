@@ -1054,7 +1054,7 @@ fn get_append_buffer_not_private() {
 
 #[test]
 fn get_append_buffer_not_flat() {
-    for height in 0..MAX_HEIGHT {
+    for height in 0..=MAX_HEIGHT {
         unsafe {
             let mut tree = CordRepBtree::create(make_external(b"Foo"));
             for _ in 1..=height {
@@ -1068,7 +1068,7 @@ fn get_append_buffer_not_flat() {
 
 #[test]
 fn get_append_buffer_flat_not_private() {
-    for height in 0..MAX_HEIGHT {
+    for height in 0..=MAX_HEIGHT {
         unsafe {
             let f = make_flat(b"abc");
             let mut tree = CordRepBtree::create(ref_rep(f));
@@ -1084,11 +1084,10 @@ fn get_append_buffer_flat_not_private() {
 
 #[test]
 fn get_append_buffer_tree_not_private() {
-    for height in 1..MAX_HEIGHT {
+    for height in 1..=MAX_HEIGHT {
         unsafe {
             let mut refs = AutoUnref::new();
-            let f = make_flat(b"abc");
-            let mut tree = CordRepBtree::create(ref_rep(f));
+            let mut tree = CordRepBtree::create(make_flat(b"abc"));
             for i in 1..=height {
                 if i == height.div_ceil(2) {
                     refs.add_ref(tree);
@@ -1097,14 +1096,13 @@ fn get_append_buffer_tree_not_private() {
             }
             assert!(CordRepBtree::get_append_buffer(tree, 1).is_none(), "height {height}");
             unref(tree.as_rep());
-            unref(f);
         }
     }
 }
 
 #[test]
 fn get_append_buffer_flat_no_capacity() {
-    for height in 0..MAX_HEIGHT {
+    for height in 0..=MAX_HEIGHT {
         unsafe {
             let f = make_flat(b"abc");
             f.set_length(flat::capacity(f));
@@ -1120,7 +1118,7 @@ fn get_append_buffer_flat_no_capacity() {
 
 #[test]
 fn get_append_buffer_flat_with_capacity() {
-    for height in 0..MAX_HEIGHT {
+    for height in 0..=MAX_HEIGHT {
         unsafe {
             let f = make_flat(b"abc");
             let mut tree = CordRepBtree::create(f);
