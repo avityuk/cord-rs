@@ -1869,22 +1869,19 @@ impl CordRepBtree {
     /// into one first. Returns `None`, having done nothing, if they are not
     /// small enough for that.
     ///
-    /// Appends that find a clone alive start a new flat each time, without spare
-    /// capacity (see [`add_data`](Self::add_data)); this is what keeps such flats
-    /// from piling up. The clones may be kept and hold on to the old flats, so the
-    /// merged flat may be additional memory. It is paid for by what was saved
-    /// before: without the clones' effect on capacity, each of these flats would
-    /// have been allocated with room for a tenth of the tree, `saved` bytes or
-    /// more. Every flat of the run but the first pays `saved` less its own size;
-    /// the saving of the first one stays with the merged flat, which is no
-    /// smaller. So with every clone kept, the tree and its clones still take no
-    /// more memory than if the flats had been allocated at full size and never
-    /// merged.
+    /// Appends that find a clone alive start a new flat each time, with a growth
+    /// hint `extra` that [`add_data`](Self::add_data) reduced from `full_extra`;
+    /// this is what keeps such flats from piling up. Clones may be kept and hold
+    /// on to the old flats, so the merged flat may be additional memory. It must
+    /// therefore fit in what the reduced hint saves on the flat for `data`: then
+    /// this append allocates no more for flats than it would with `full_extra`.
+    /// This does not count on earlier savings, which several clones of one tree
+    /// could each spend again.
     ///
-    /// The flats may also come from elsewhere, such as another cord, or the tree
-    /// may have grown at the front since. Then an append may cost a little more,
-    /// but the merged flat is not much larger than the one that `data` alone
-    /// would have got without the clones' effect.
+    /// This bounds only the append that merges. If the tree is appended to again,
+    /// it may need the room after all that paid for the merge. The old flats may
+    /// still be alive then, in another clone. So of several clones that each
+    /// merge and go on, each may take up to one merged flat more.
     ///
     /// # Safety
     ///
@@ -1899,38 +1896,36 @@ impl CordRepBtree {
         leaf: *mut CordRepBtree,
         data: &[u8],
         extra: usize,
+        full_extra: usize,
     ) -> Option<*mut CordRepBtree> {
+        debug_assert!(extra <= full_extra);
         unsafe {
             if data.len() > flat::MAX_FLAT_LENGTH {
                 return None;
             }
-            // A run of at most `limit` bytes starts after nine tenths of the tree,
-            // so that `limit` is a lower bound of the tenth for each of its flats.
-            let limit = tree.length() / 10;
-            let limit = (limit - limit / 10).min(flat::MAX_FLAT_LENGTH);
-            let saved = (limit + flat::FLAT_OVERHEAD).max(flat::MIN_FLAT_SIZE);
+            // What `flat::new` allocates.
+            let size_for = |length: usize| {
+                let size = length.min(flat::MAX_FLAT_LENGTH) + flat::FLAT_OVERHEAD;
+                flat::round_up_for_tag(size.max(flat::MIN_FLAT_SIZE))
+            };
+            let saved = size_for(data.len().saturating_add(full_extra)) - size_for(data.len() + extra);
             let end = leaf.end();
             let mut first = end;
             let mut length = 0;
             let mut sum = 0; // bytes in the edges from `index`
-            let mut paid = 0; // allocated size of the edges after `index`
             for index in (leaf.begin()..end).rev() {
                 let edge = leaf.edge(index);
                 if edge.tag() < FLAT {
                     break;
                 }
                 sum += edge.length();
-                if sum > limit {
+                if sum > flat::MAX_FLAT_LENGTH || size_for(sum) > saved {
                     break;
                 }
-                let size = flat::allocated_size(edge);
-                let merged = flat::round_up_for_tag(sum + flat::FLAT_OVERHEAD).max(flat::MIN_FLAT_SIZE);
-                let count = end - index;
-                if count >= MIN_MERGED_FLATS && merged >= size && merged + paid <= (count - 1) * saved {
+                if end - index >= MIN_MERGED_FLATS {
                     first = index;
                     length = sum;
                 }
-                paid += size;
             }
             if first == end {
                 return None;
@@ -1976,8 +1971,7 @@ impl CordRepBtree {
     ///
     /// Replaces it with a flat of twice the length, but no longer than the tenth
     /// that it would have had from the start without the clone, and fills that.
-    /// So the tree never takes more memory than it would then, and its flats
-    /// end where they would then.
+    /// So it leaves no more room unused than that flat would.
     ///
     /// # Safety
     ///
@@ -2054,9 +2048,11 @@ impl CordRepBtree {
                         // finds a clone again (GitHub issue #80). So give the new
                         // flat only as much room as the last one used; `grow_tail`
                         // makes up for it if more is needed.
+                        let full_extra = extra;
                         extra = extra.min(last.length().saturating_sub(data.len()));
                         if leaf.size() == leaf.capacity()
-                            && let Some(tree) = Self::merge_tail(&mut ops, tree, depth, leaf, data, extra)
+                            && let Some(tree) =
+                                Self::merge_tail(&mut ops, tree, depth, leaf, data, extra, full_extra)
                         {
                             return tree;
                         }

@@ -970,6 +970,30 @@ fn appends_while_clones_are_alive_change_no_clone() {
 }
 
 #[test]
+fn appends_to_several_clones_change_no_other() {
+    let mut expected = vec![b'a'; 20_000];
+    let mut base = Cord::from(&expected[..]);
+    // Short flats at the end, which each clone may merge for itself.
+    for size in [16, 100, 40, 300, 16, 100, 40] {
+        let _clone = base.clone();
+        base.append(&vec![b'b'; size][..]);
+        expected.extend(vec![b'b'; size]);
+    }
+    let mut clones: Vec<Cord> = (0..5).map(|_| base.clone()).collect();
+    for round in 0..4 {
+        for (data, clone) in (b'0'..).zip(&mut clones) {
+            clone.append(&[data + round; 16][..]);
+        }
+    }
+    assert_eq!(base.to_vec(), expected);
+    for (data, clone) in (b'0'..).zip(&clones) {
+        common::assert_valid(clone);
+        let appended: Vec<u8> = (0..4).flat_map(|round| [data + round; 16]).collect();
+        assert_eq!(clone.to_vec(), [&expected[..], &appended].concat());
+    }
+}
+
+#[test]
 fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
     // Such a buffer may have room for more than appends put into one flat.
     for length in [1000, 2000, 5000] {
