@@ -1009,3 +1009,54 @@ fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
         assert_eq!(clone.to_vec(), expected[..24_000 + length]);
     }
 }
+
+#[test]
+fn branching_appends_reuse_the_original_tail_while_a_sibling_lives() {
+    // The copied prefix leaves three slots in the final leaf, both for a
+    // single leaf and for a taller tree. Fill those slots with small flats.
+    for prefix in [8192, 57 * 1024] {
+        let mut base = Cord::copy_from_slice(&vec![b'a'; prefix]);
+        for _ in 0..3 {
+            let _snapshot = base.clone();
+            base.append(&[b'b'; 192][..]);
+        }
+        let chunks = base.chunks().count();
+        let branch = |mut message: Cord| {
+            message.append(&[b'c'; 16][..]);
+            message.append(&[b'd'; 800][..]);
+            common::assert_valid(&message);
+            message
+        };
+
+        for batch in [false, true] {
+            let sibling = batch.then(|| base.clone());
+            let first = branch(base.clone());
+            assert!(first.chunks().count() < chunks);
+            let second = branch(sibling.unwrap_or_else(|| base.clone()));
+            assert_eq!(second, first);
+            // The second branch should share every chunk of the original.
+            let mut actual = second.chunks();
+            for original in base.chunks() {
+                assert!(std::ptr::eq(original, actual.next().unwrap()));
+            }
+        }
+        // Dropping the siblings makes the same merge worthwhile again.
+        assert!(branch(base.clone()).chunks().count() < chunks);
+        common::assert_valid(&base);
+    }
+}
+
+#[test]
+fn successive_snapshots_still_allow_tail_merges() {
+    let mut stream = Cord::copy_from_slice(&vec![b'a'; 8192]);
+    let mut snapshots = Vec::new();
+    for _ in 0..3 {
+        snapshots.push(stream.clone());
+        stream.append(&[b'b'; 192][..]);
+    }
+    let before = stream.clone();
+    stream.append(&[b'c'; 16][..]);
+    assert!(stream.chunks().count() < before.chunks().count());
+    common::assert_valid(&stream);
+    assert_eq!(stream.len(), before.len() + 16);
+}

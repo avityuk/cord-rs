@@ -1867,7 +1867,7 @@ impl CordRepBtree {
     /// Appends `data` (one flat's worth) to a tree whose last leaf `leaf` is full
     /// and shared, or ends in a shared flat, by merging the last flats of `leaf`
     /// into one first. Returns `None`, having done nothing, if they are not
-    /// small enough for that.
+    /// small enough or the sharing pattern suggests repeated branching.
     ///
     /// Appends that find a clone alive start a new flat each time, with a growth
     /// hint `extra` that [`add_data`](Self::add_data) reduced from `full_extra`;
@@ -1928,6 +1928,15 @@ impl CordRepBtree {
                 }
             }
             if first == end {
+                return None;
+            }
+            // After one clone merges, its new root can share the first child
+            // with the original while only the original leaf still points to
+            // the penultimate flat. Avoid copying the same suffix again.
+            // Successive snapshots of a growing stream usually share that
+            // flat too. These counts only guide the decision to skip a merge.
+            const { assert!(MIN_MERGED_FLATS >= 2) }
+            if tree.size() > 1 && !tree.edge_at::<FRONT>().ref_is_one() && leaf.edge(end - 2).ref_is_one() {
                 return None;
             }
             let new = flat::new(length);

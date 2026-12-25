@@ -560,15 +560,23 @@ fn bench_diabolical(c: &mut Criterion) {
             (cord, queue)
         });
     });
-    // Many clones of one cord that each go on by themselves. The copied base
-    // fills its leaf, so each clone merges the last flats at its first append.
-    // The adopted base is one chunk, so its leaf has room and nothing is merged.
-    let bases = [("copied", Cord::copy_from_slice(&data(8192))), ("adopted", Cord::from(data(8192)))];
-    for (kind, mut base) in bases {
+    // The copied base fills a leaf. Its first branch can merge the suffix,
+    // and later branches can reuse it unless older snapshots mask the pattern.
+    // The adopted base has room in its leaf throughout.
+    let bases = [
+        ("copied", Cord::copy_from_slice(&data(8192)), false),
+        ("copied_with_snapshots", Cord::copy_from_slice(&data(8192)), true),
+        ("adopted", Cord::from(data(8192)), false),
+    ];
+    for (kind, mut base, keep) in bases {
         let patch = data(800);
+        let mut snapshots = Vec::new();
         for _ in 0..3 {
-            let _shared = base.clone();
+            let snapshot = base.clone();
             base.append(&patch[..192]);
+            if keep {
+                snapshots.push(snapshot);
+            }
         }
         for (name, sizes) in [("append_16B", &[16][..]), ("append_16B_then_800B", &[16, 800])] {
             g.bench_function(format!("{name}_to_64_clones_of_{kind}_base"), |b| {
