@@ -294,6 +294,51 @@ fn bench_append(c: &mut Criterion) {
     g.finish();
 }
 
+/// Appends of unpredictable sizes, as opposed to the fixed ones above. A CPU
+/// learns the branches for a size that repeats, and even for a sequence of
+/// some thousand random sizes, which makes appends look cheaper than they are
+/// in most programs. This sequence is long enough to prevent that.
+fn bench_append_random_sizes(c: &mut Criterion) {
+    const APPENDS: usize = 1 << 16;
+    let bytes = data(1000);
+    let mut g = c.benchmark_group("append_random_sizes");
+    g.throughput(Throughput::Elements(APPENDS as u64));
+    for (min, max) in [(1usize, 16usize), (1, 60), (1, 200), (100, 1000)] {
+        let mut seed = 0x4d59_5df4_d0f3_3173_u64;
+        let sizes: Vec<usize> = (0..APPENDS)
+            .map(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                min + (seed >> 32) as usize % (max - min + 1)
+            })
+            .collect();
+        g.bench_with_input(BenchmarkId::new("cord", format!("{min}-{max}")), &sizes, |b, sizes| {
+            b.iter(|| {
+                let mut cord = Cord::new();
+                for &size in sizes {
+                    if cord.len() >= 1 << 20 {
+                        cord = Cord::new();
+                    }
+                    cord.append(black_box(&bytes[..size]));
+                }
+                cord
+            });
+        });
+        g.bench_with_input(BenchmarkId::new("vec", format!("{min}-{max}")), &sizes, |b, sizes| {
+            b.iter(|| {
+                let mut vec = Vec::new();
+                for &size in sizes {
+                    if vec.len() >= 1 << 20 {
+                        vec = Vec::new();
+                    }
+                    vec.extend_from_slice(black_box(&bytes[..size]));
+                }
+                vec
+            });
+        });
+    }
+    g.finish();
+}
+
 fn bench_prepend(c: &mut Criterion) {
     let mut g = c.benchmark_group("prepend");
     for chunk in [16usize, 1000] {
@@ -630,6 +675,7 @@ criterion_group!(
     bench_drop,
     bench_convert,
     bench_append,
+    bench_append_random_sizes,
     bench_prepend,
     bench_slice,
     bench_iterate,
