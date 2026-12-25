@@ -125,7 +125,7 @@ jobs:
       # Compares the public API against the latest version on crates.io:
       # fails if the version bump is too small for the changes (a breaking
       # change needs 0.1.x -> 0.2.0 while below 1.0).
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-semver-checks
       - run: cargo semver-checks check-release
