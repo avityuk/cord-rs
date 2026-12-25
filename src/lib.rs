@@ -82,6 +82,8 @@ extern crate std;
 
 mod buffer;
 mod cord;
+#[cfg(feature = "experimental")]
+pub mod experimental;
 mod inline_data;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]

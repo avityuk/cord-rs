@@ -188,6 +188,7 @@ fn rep_from_global<O: GlobalBytes>(owner: O) -> OwnedRep {
 /// Attempts to append (a prefix of) `src` in place into the writable end of
 /// `root`: `root`'s own spare flat capacity, or a non-full flat found at the
 /// tree's right-most leaf. Returns the number of bytes copied.
+#[cfg_attr(feature = "experimental", inline)]
 fn prepare_append_region(root: &mut rep::UniqueRep<'_>, src: &[u8]) -> usize {
     if root.as_ref().is_btree() {
         // SAFETY: `root`'s uniqueness proves `ref_is_one()` at the top of
@@ -446,9 +447,17 @@ impl Cord {
     }
 
     /// Appends `src`, using spare capacity in the last flat where possible.
-    pub(crate) fn append_slice(&mut self, mut src: &[u8]) {
+    #[cfg_attr(feature = "experimental", inline)]
+    pub(crate) fn append_slice(&mut self, src: &[u8]) {
+        self.append_or_defer::<0>(src);
+    }
+
+    /// With nonzero LIMIT leave short appends to a shared, non-small root to
+    /// the page writer. A false return always leaves the input untouched.
+    #[inline]
+    pub(crate) fn append_or_defer<const LIMIT: usize>(&mut self, mut src: &[u8]) -> bool {
         if src.is_empty() {
-            return;
+            return true;
         }
         self.check_length(src.len());
         let owned_cur: OwnedRep;
@@ -458,17 +467,20 @@ impl Cord {
             if src.is_empty() {
                 // In-place growth above already updated the existing tree;
                 // `self.data`'s reference is untouched.
-                return;
+                return true;
             }
             owned_cur = self.data.take_tree().expect("tree_unique() proved this is a tree");
         } else if self.is_tree() {
+            if src.len() <= LIMIT && self.len() > MAX_BYTES_TO_COPY {
+                return false;
+            }
             owned_cur = self.data.take_tree().expect("is_tree() checked above");
         } else {
             // Try to fit in the inline buffer if possible.
             let inline_length = self.data.inline_size();
             if src.len() <= MAX_INLINE - inline_length {
                 self.data.push_back_inline(src);
-                return;
+                return true;
             }
             // Allocate a flat that is a perfect fit on the first append
             // exceeding the inline size. Subsequent growth is amortized
@@ -487,7 +499,7 @@ impl Cord {
             };
             if src.is_empty() {
                 self.data.set_tree(owned_cur);
-                return;
+                return true;
             }
         }
 
@@ -502,6 +514,7 @@ impl Cord {
             OwnedRep::from_raw(tree.as_rep())
         };
         self.data.set_tree(owned);
+        true
     }
 
     /// Prepends `src`.

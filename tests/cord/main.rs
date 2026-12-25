@@ -7,6 +7,7 @@ mod compare;
 mod construct;
 mod convert;
 mod edit;
+mod experimental;
 mod iterate;
 mod memory;
 mod slice;

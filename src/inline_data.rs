@@ -3,7 +3,9 @@
 //! `InlineData` holds either up to 15 bytes of inline data or a pointer to a
 //! tree ([`CordRep`]). Byte zero is the control byte: for inline data it holds
 //! `size << 1` (bit zero clear); for a tree it is `1` (bit zero set), followed
-//! by 7 padding bytes and the rep pointer.
+//! by 7 padding bytes and the rep pointer. The experimental `PageCord`
+//! also uses odd tree tags 3 through 13 for writer hints. It restores
+//! tag 1 before passing a tree back to regular Cord operations.
 //!
 //! Invariant: bytes beyond the inline size are always zero. Several fast paths
 //! (`compare`, `is_same`) rely on it.
@@ -100,6 +102,28 @@ impl InlineData {
     #[inline]
     pub(crate) fn is_tree(&self) -> bool {
         self.tag() & 1 != 0
+    }
+
+    /// Only the experimental handle uses the high bits of an odd tag.
+    /// Keep byte zero below the disjoint range reserved for open pages.
+    #[cfg(feature = "experimental")]
+    #[inline]
+    pub(crate) fn set_page_hint(&mut self, hint: u8) {
+        assert!(hint <= 6);
+        if self.is_tree() {
+            self.set_tag(1 + 2 * hint);
+        }
+    }
+
+    #[cfg(feature = "experimental")]
+    #[inline]
+    pub(crate) fn take_page_hint(&mut self) -> u8 {
+        let tag = self.tag();
+        if tag & 1 == 0 || tag == 1 {
+            return 0;
+        }
+        self.set_tag(1);
+        tag >> 1
     }
 
     /// Returns the tree. Requires `is_tree()`.
@@ -230,9 +254,10 @@ impl InlineData {
             // The copy is built from `rep`, loaded before the increment, as
             // Abseil's `InlineRep` copy constructor does: copying `*self`
             // here would read it again after the atomic, and x86 cannot
-            // perform a load ahead of a locked instruction. Every tree value
+            // perform a load ahead of a locked instruction. Every ordinary tree value
             // is what `make_tree` writes (the tag word, zeros, the pointer),
-            // so this is the same 16 bytes as `*self`.
+            // so this is the same 16 bytes as `*self` for ordinary Cords.
+            // Cloning a PageCord discards any prior writer hint.
             return Self {
                 tree: AsTree { tag: AS_TREE_TAG, _pad: [0; AS_TREE_PAD], rep, _tail: [0; AS_TREE_TAIL] },
             };

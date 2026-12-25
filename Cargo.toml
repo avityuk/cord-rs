@@ -31,6 +31,7 @@ include = [
 ]
 
 [features]
+experimental = []
 default = ["std"]
 # `std::io` integration (`Read`/`BufRead`/`Seek` on `Cursor`, `Write` on
 # `Cord` and `CordBuffer`), plus each optional dependency's own `std` feature.
