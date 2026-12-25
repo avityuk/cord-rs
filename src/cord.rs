@@ -188,6 +188,7 @@ fn rep_from_global<O: GlobalBytes>(owner: O) -> OwnedRep {
 /// Attempts to append (a prefix of) `src` in place into the writable end of
 /// `root`: `root`'s own spare flat capacity, or a non-full flat found at the
 /// tree's right-most leaf. Returns the number of bytes copied.
+#[inline]
 fn prepare_append_region(root: &mut rep::UniqueRep<'_>, src: &[u8]) -> usize {
     if root.as_ref().is_btree() {
         // SAFETY: `root`'s uniqueness proves `ref_is_one()` at the top of
@@ -446,6 +447,7 @@ impl Cord {
     }
 
     /// Appends `src`, using spare capacity in the last flat where possible.
+    #[inline]
     pub(crate) fn append_slice(&mut self, mut src: &[u8]) {
         if src.is_empty() {
             return;

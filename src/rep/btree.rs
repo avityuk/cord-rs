@@ -2467,12 +2467,35 @@ impl CordRepBtree {
     /// node whose length is grown remains owned by `this`'s tree). On
     /// success the caller must fill the returned region (already accounted
     /// for in the tree's length) before any other access to `this`.
+    #[inline]
     pub(crate) unsafe fn get_append_buffer(this: *mut CordRepBtree, size: usize) -> Option<(*mut u8, usize)> {
         unsafe {
             debug_assert!(this.as_rep().ref_is_one());
-            let depth = this.height();
+            match this.height() {
+                0 => Self::extend_tail::<0>(this, size),
+                1 => Self::extend_tail::<1>(this, size),
+                2 => Self::extend_tail::<2>(this, size),
+                3 => Self::extend_tail::<3>(this, size),
+                _ => Self::extend_tail::<MAX_DEPTH>(this, size),
+            }
+        }
+    }
+
+    /// [`get_append_buffer`](Self::get_append_buffer) for a tree of height
+    /// `N`, or of any height if `N` is `MAX_DEPTH`. With a small known height
+    /// the compiler unrolls the walk and keeps the path in registers.
+    ///
+    /// # Safety
+    ///
+    /// Same as for `get_append_buffer`, and `N` must be the height of `this`
+    /// or `MAX_DEPTH`.
+    #[inline]
+    unsafe fn extend_tail<const N: usize>(this: *mut CordRepBtree, size: usize) -> Option<(*mut u8, usize)> {
+        unsafe {
+            debug_assert!(N == this.height() || N == MAX_DEPTH);
+            let depth = if N == MAX_DEPTH { this.height() } else { N };
             let mut node = this;
-            let mut stack = [core::ptr::null_mut::<CordRepBtree>(); MAX_DEPTH];
+            let mut stack = [core::ptr::null_mut::<CordRepBtree>(); N];
             for slot in stack.iter_mut().take(depth) {
                 node = as_btree(node.edge_at::<BACK>());
                 if !node.as_rep().ref_is_one() {
