@@ -545,6 +545,41 @@ fn bench_diabolical(c: &mut Criterion) {
             cord
         });
     });
+    // The last few clones are still alive, as in a bounded send queue.
+    g.bench_function("append_16B_x4096_queue_of_8_clones", |b| {
+        b.iter(|| {
+            let mut cord = Cord::new();
+            let mut queue = std::collections::VecDeque::with_capacity(8);
+            for _ in 0..4096 {
+                if queue.len() == 8 {
+                    queue.pop_front();
+                }
+                queue.push_back(cord.clone());
+                cord.append(&[1u8; 16][..]);
+            }
+            (cord, queue)
+        });
+    });
+    // Many clones of one cord that each go on by themselves.
+    for (name, sizes) in [("append_16B", &[16][..]), ("append_16B_then_800B", &[16, 800])] {
+        g.bench_function(format!("{name}_to_64_clones"), |b| {
+            let patch = data(800);
+            let mut base = Cord::copy_from_slice(&data(8192));
+            for _ in 0..3 {
+                let _shared = base.clone();
+                base.append(&patch[..192]);
+            }
+            b.iter(|| {
+                let mut clones = vec![base.clone(); 64];
+                for clone in &mut clones {
+                    for &size in sizes {
+                        clone.append(&patch[..size]);
+                    }
+                }
+                clones
+            });
+        });
+    }
     // Repeated split / overwrite / join, hostile to btrees.
     g.bench_function("split_insert_join_x100_on_1MiB", |b| {
         let base = fragmented(1 << 20, 1024);

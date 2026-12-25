@@ -932,3 +932,80 @@ fn take_append_buffer_keeps_a_shared_left_subtree_alive() {
     expected.push(b'!');
     common::check(&c1, &expected);
 }
+
+#[test]
+fn appends_while_clones_are_alive_change_no_clone() {
+    // With every clone kept, and with each dropped before the next is made.
+    let writes = if cfg!(miri) { 24 } else { 1000 };
+    for keep in [false, true] {
+        for size in [16, 100, 500, 2000] {
+            for period in [1, 4] {
+                // Long enough for appends to leave spare capacity.
+                let mut expected = vec![b'a'; 20_000];
+                let mut cord = Cord::from(&expected[..]);
+                let mut clones: Vec<(Cord, usize)> = Vec::new();
+                for i in 0..writes {
+                    if i % period == 0 {
+                        if !keep {
+                            clones.clear();
+                        }
+                        clones.push((cord.clone(), expected.len()));
+                    }
+                    let data = vec![u8::try_from(i % 251).unwrap(); size];
+                    cord.append(&data[..]);
+                    expected.extend_from_slice(&data);
+                }
+                common::assert_valid(&cord);
+                assert_eq!(cord.to_vec(), expected);
+                for (clone, length) in clones.iter().rev().step_by(if cfg!(miri) { 4 } else { 25 }) {
+                    assert_eq!(
+                        clone.to_vec(),
+                        expected[..*length],
+                        "{size}-byte appends, clone of {length} bytes"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn appends_to_several_clones_change_no_other() {
+    let mut expected = vec![b'a'; 20_000];
+    let mut base = Cord::from(&expected[..]);
+    // Short flats at the end, which all clones share.
+    for size in [16, 100, 40, 300, 16, 100, 40] {
+        let _clone = base.clone();
+        base.append(&vec![b'b'; size][..]);
+        expected.extend(vec![b'b'; size]);
+    }
+    let mut clones: Vec<Cord> = (0..5).map(|_| base.clone()).collect();
+    for round in 0..4 {
+        for (data, clone) in (b'0'..).zip(&mut clones) {
+            clone.append(&[data + round; 16][..]);
+        }
+    }
+    assert_eq!(base.to_vec(), expected);
+    for (data, clone) in (b'0'..).zip(&clones) {
+        common::assert_valid(clone);
+        let appended: Vec<u8> = (0..4).flat_map(|round| [data + round; 16]).collect();
+        assert_eq!(clone.to_vec(), [&expected[..], &appended].concat());
+    }
+}
+
+#[test]
+fn append_to_a_clone_of_a_buffer_larger_than_a_flat() {
+    // Such a buffer may have room for more than appends put into one flat.
+    for length in [1000, 2000, 5000] {
+        let mut cord = Cord::from(vec![b'a'; 24_000]);
+        let mut buffer = CordBuffer::with_capacity_and_block_size(20_000, 32 << 10);
+        assert!(buffer.capacity() > 8192);
+        buffer.put_slice(&vec![b'b'; length]);
+        cord.append(buffer);
+        let clone = cord.clone();
+        cord.append(&[b'c'; 3000][..]);
+        let expected = [vec![b'a'; 24_000], vec![b'b'; length], vec![b'c'; 3000]].concat();
+        assert_eq!(cord.to_vec(), expected);
+        assert_eq!(clone.to_vec(), expected[..24_000 + length]);
+    }
+}
