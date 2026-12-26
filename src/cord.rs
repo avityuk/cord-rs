@@ -1035,10 +1035,11 @@ impl Cord {
     /// after the clones are dropped. In the worst case, a 1 MiB cord built from
     /// 16-byte appends, each with a clone alive, holds about 264 MB.
     ///
-    /// To avoid this, collect small pieces in a `Vec<u8>` or `String` and append
-    /// a few KiB at a time, or clone less often. To compact a cord that is
-    /// already built, use [`make_contiguous`](Self::make_contiguous), which
-    /// copies it into a single buffer.
+    /// To avoid this, collect small pieces in a [`CordBuffer`] and append it once
+    /// it is full, or clone less often. Clones do not contain what is still in
+    /// the buffer. To compact a cord that is already built, use
+    /// [`make_contiguous`](Self::make_contiguous), which copies it into a single
+    /// buffer.
     ///
     /// # Panics
     ///

@@ -91,9 +91,8 @@ are only copied when sharing would otherwise become visible.
   rather than stealing a shared tail.
 - **Small appends while a clone is alive cost memory.** Each of them starts a
   new chunk of up to 4 KiB, which stays almost empty if a clone is alive at the
-  next append too, even after the clones are gone. If you take a snapshot after
-  every small write, collect the writes and append a few KiB at a time. See
-  `Cord::append` for details.
+  next append too, even after the clones are gone. Collect small writes in a
+  `CordBuffer` and append it once it is full. See `Cord::append` for details.
 - **Slices share memory.** `slice`, `get(range)`, `split_off` and `split_to`
   return cords referencing the same buffers as their source; results of 15
   bytes or fewer are copied into the 16-byte handle instead. Sharing means a
