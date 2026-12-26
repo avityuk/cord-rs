@@ -1126,12 +1126,16 @@ fn get_append_buffer_flat_with_capacity() {
                 tree = CordRepBtree::new_with(tree.as_rep());
             }
             let (ptr, len) = CordRepBtree::get_append_buffer(tree, 2).expect("span");
+            core::ptr::write_bytes(ptr, 0x61, len);
+            CordRepBtree::check_valid(tree, false).unwrap();
             assert_eq!(len, 2, "height {height}");
             assert_eq!(ptr, flat::data(f).add(3));
             assert_eq!(tree.length(), 5);
 
             let avail = flat::capacity(f) - 5;
             let (ptr, len) = CordRepBtree::get_append_buffer(tree, avail + 100).expect("span");
+            core::ptr::write_bytes(ptr, 0x61, len);
+            CordRepBtree::check_valid(tree, false).unwrap();
             assert_eq!(len, avail);
             assert_eq!(ptr, flat::data(f).add(5));
             assert_eq!(tree.length(), 5 + avail);
