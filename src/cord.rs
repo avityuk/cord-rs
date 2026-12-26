@@ -1026,6 +1026,20 @@ impl Cord {
     /// hundred bytes are adopted without copying; appending an owned `Cord`
     /// is a pointer move.
     ///
+    /// # Small appends while a clone is alive
+    ///
+    /// Small appends normally fill spare capacity in the cord's last buffer.
+    /// While a clone is alive, that buffer is shared and cannot be written to,
+    /// so the append starts a new one, of up to 4 KiB. If this happens on every
+    /// append, each buffer stays almost empty, and the cord keeps them all even
+    /// after the clones are dropped. In the worst case, a 1 MiB cord built from
+    /// 16-byte appends, each with a clone alive, holds about 264 MB.
+    ///
+    /// To avoid this, collect small pieces in a `Vec<u8>` or `String` and append
+    /// a few KiB at a time, or clone less often. To compact a cord that is
+    /// already built, use [`make_contiguous`](Self::make_contiguous), which
+    /// copies it into a single buffer.
+    ///
     /// # Panics
     ///
     /// Panics if the combined length would exceed `usize::MAX`. Only
