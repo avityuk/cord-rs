@@ -74,6 +74,11 @@ const MIRI_ITERATIONS: usize = 8;
 /// both ends) look at: a window of the cord, not all of it.
 const WINDOW: usize = 64 << 10;
 
+/// Both cross-chunk search and the slice oracle can do quadratic work on
+/// repetitive inputs. A single near miss on a multi-megabyte cord can take
+/// minutes under libFuzzer, exhausting its budget during corpus replay (#90).
+const SEARCH_WINDOW: usize = 8 << 10;
+
 /// Cap on any one cord's length. A short sequence that keeps appending a cord
 /// to itself doubles it every step, which would soon run the oracles (and the
 /// deep checks' copies) out of memory, and the fuzzer would report that as a
@@ -436,6 +441,14 @@ fn check(cord: &Cord, expected: &[u8], step: usize) {
     }
 }
 
+/// Center the search on the generated slice start, sliding the window
+/// inward at either end. Short cords keep their original search ranges.
+fn search_window(len: usize, x: usize) -> std::ops::Range<usize> {
+    let size = len.min(SEARCH_WINDOW);
+    let start = x.saturating_sub(size / 2).min(len - size);
+    start..start + size
+}
+
 fn deep_check(cord: &Cord, expected: &[u8], step: usize, a: u32, b: u32) {
     let len = expected.len();
     assert_eq!(cord.to_vec(), expected, "step {step}: to_vec");
@@ -450,15 +463,19 @@ fn deep_check(cord: &Cord, expected: &[u8], step: usize, a: u32, b: u32) {
     let (x, y) = range(a, b, len);
     let sub = cord.slice(x..y);
     assert!(sub == expected[x..y], "step {step}: slice {x}..{y}");
-    let needle = &expected[x..y];
-    let found = cord.find(needle);
-    let oracle =
-        if needle.is_empty() { Some(0) } else { expected.windows(needle.len()).position(|w| w == needle) };
-    assert_eq!(found, oracle, "step {step}: find {x}..{y}");
-    assert_eq!(cord.find(&sub), oracle, "step {step}: find cord {x}..{y}");
     assert!(cord.starts_with(&expected[..x]), "step {step}: starts_with");
     assert!(cord.ends_with(&expected[y..]), "step {step}: ends_with");
-    assert_eq!(cord.contains(needle), oracle.is_some());
+
+    let window = search_window(len, x);
+    let haystack = cord.slice(window.clone());
+    let flat = &expected[window];
+    let (lo, hi) = range(a, b, flat.len());
+    let needle = &flat[lo..hi];
+    let oracle =
+        if needle.is_empty() { Some(0) } else { flat.windows(needle.len()).position(|w| w == needle) };
+    assert_eq!(haystack.find(needle), oracle, "step {step}: find {lo}..{hi}");
+    assert_eq!(haystack.find(&haystack.slice(lo..hi)), oracle, "step {step}: find cord {lo}..{hi}");
+    assert_eq!(haystack.contains(needle), oracle.is_some());
 
     // The checks above only ever probe genuine prefixes/suffixes/substrings
     // of `expected`, so an implementation that just returned `true`
@@ -488,9 +505,9 @@ fn deep_check(cord: &Cord, expected: &[u8], step: usize, a: u32, b: u32) {
         "step {step}: ends_with mutated"
     );
     let bad_needle = mutate(needle.to_vec());
-    let bad_oracle = expected.windows(bad_needle.len()).position(|w| w == bad_needle);
-    assert_eq!(cord.find(&bad_needle), bad_oracle, "step {step}: find mutated {x}..{y}");
-    assert_eq!(cord.contains(&bad_needle), bad_oracle.is_some(), "step {step}: contains mutated");
+    let bad_oracle = flat.windows(bad_needle.len()).position(|w| w == bad_needle);
+    assert_eq!(haystack.find(&bad_needle), bad_oracle, "step {step}: find mutated {lo}..{hi}");
+    assert_eq!(haystack.contains(&bad_needle), bad_oracle.is_some(), "step {step}: contains mutated");
 
     let rebuilt = Cord::from(expected);
     assert_eq!(hash(cord), hash(&rebuilt), "step {step}: hash");
@@ -1179,6 +1196,18 @@ fn run(ops: &[Op], checks: &[(u32, u32)]) {
             assert_eq!(cords[i].cmp(&cords[j]), oracles[i].cmp(&oracles[j]), "final cmp {i} {j}");
             assert_eq!(cords[i] == cords[j], oracles[i] == oracles[j]);
         }
+    }
+}
+
+#[test]
+fn search_window_is_bounded_and_reaches_both_ends() {
+    for len in [0, SEARCH_WINDOW - 1, SEARCH_WINDOW, SEARCH_WINDOW + 1, MAX_CORD_LEN] {
+        let size = len.min(SEARCH_WINDOW);
+        assert_eq!(search_window(len, 0), 0..size);
+        assert_eq!(search_window(len, len), len - size..len);
+        let middle = search_window(len, len / 2);
+        assert_eq!(middle.len(), size);
+        assert_eq!(middle.start, len / 2 - size / 2);
     }
 }
 
